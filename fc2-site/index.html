@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0d1208">
+<title>Far Cry 2 Android · Comandos da comunidade</title>
+<meta name="description" content="Envie o que a IA deve fazer no port de Far Cry 2 para Android, vote nas ideias mais curtidas e baixe o APK mais recente.">
+<link rel="preconnect" href="https://hmxnfddozeoovrajjvvd.supabase.co" crossorigin>
+<link rel="stylesheet" href="style.css">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230d1208'/%3E%3Cpath d='M6 20l7-9 5 6 3-4 5 7z' fill='%23c9a227'/%3E%3Ccircle cx='23' cy='9' r='3' fill='%23e8dcc0'/%3E%3C/svg%3E">
+</head>
+<body>
+
+<div class="grain" aria-hidden="true"></div>
+
+<header class="top">
+  <div class="wrap top-in">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">FC2</span>
+      <span class="brand-txt">
+        <strong>Far Cry 2 · Android</strong>
+        <small>port comunitário · comandos para a IA</small>
+      </span>
+    </div>
+    <nav class="top-nav">
+      <a href="#apk" class="nav-link">Baixar APK</a>
+      <a href="#feed" class="nav-link">Comandos</a>
+      <button id="btnProfile" class="btn ghost small" type="button">Meu perfil</button>
+    </nav>
+  </div>
+</header>
+
+<main>
+
+  <!-- ============================ HERO ============================ -->
+  <section class="hero wrap">
+    <div class="hero-copy">
+      <p class="eyebrow">desenvolvimento guiado pela comunidade</p>
+      <h1>Diga para a IA o que fazer<br>no port de <span class="hl">Far Cry 2</span>.</h1>
+      <p class="lead">
+        Escreva o que você quer no app, use <code>/goal</code> para marcar como meta.
+        A ideia com <strong>mais curtidas</strong> é a próxima que a IA vai executar —
+        contanto que não seja algo que quebre o projeto.
+      </p>
+      <div class="hero-cta">
+        <a href="#compose" class="btn primary">Enviar um comando</a>
+        <a href="#feed" class="btn ghost">Ver os mais votados</a>
+      </div>
+      <ul class="hero-stats">
+        <li><strong id="statGoals">0</strong><span>comandos</span></li>
+        <li><strong id="statLikes">0</strong><span>curtidas</span></li>
+        <li><strong id="statTop">—</strong><span>líder</span></li>
+      </ul>
+    </div>
+    <div class="hero-art" aria-hidden="true">
+      <div class="savanna"></div>
+      <div class="scan"></div>
+    </div>
+  </section>
+
+  <!-- ============================ APK ============================ -->
+  <section id="apk" class="wrap band">
+    <div class="band-head">
+      <h2>APK mais recente</h2>
+      <span id="apkBadge" class="pill muted">verificando…</span>
+    </div>
+    <div class="apk-card">
+      <div class="apk-main">
+        <div class="apk-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="30" height="30"><path d="M12 3v11m0 0l-4-4m4 4l4-4M5 19h14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </div>
+        <div class="apk-info">
+          <p class="apk-name" id="apkName">FarCry2.apk</p>
+          <p class="apk-meta" id="apkMeta">buscando a última compilação…</p>
+        </div>
+      </div>
+      <div class="apk-actions">
+        <a id="apkDownload" class="btn primary" href="#" target="_blank" rel="noopener" aria-disabled="true">Baixar</a>
+        <button id="apkCopy" class="btn ghost" type="button" title="Copiar o link direto">Copiar link</button>
+      </div>
+    </div>
+    <p class="apk-hint" id="apkHint">
+      O APK é compilado no GitHub a cada commit e publicado na release fixa
+      <code>apk-latest</code>. Baixe, instale (Android 9+, arm64) e aponte o launcher
+      para a sua cópia do Far Cry 2.
+    </p>
+  </section>
+
+  <!-- ============================ COMPOSE ============================ -->
+  <section id="compose" class="wrap band">
+    <div class="band-head">
+      <h2>Enviar um comando</h2>
+      <span class="pill">seu IP é sua conta</span>
+    </div>
+
+    <form id="composeForm" class="compose" autocomplete="off">
+      <div class="compose-row">
+        <div class="me" id="meChip">
+          <span class="avatar" id="meAvatar" aria-hidden="true"></span>
+          <span class="me-txt">
+            <strong id="meHandle">@visitante</strong>
+            <small id="meSub">registrando seu IP…</small>
+          </span>
+          <button type="button" id="btnEditProfile" class="btn ghost small">Editar</button>
+        </div>
+        <label class="goal-toggle">
+          <input type="checkbox" id="isGoal">
+          <span>marcar como <code>/goal</code></span>
+        </label>
+      </div>
+      <textarea id="body" maxlength="2000" rows="4"
+        placeholder="Ex.: /goal adicionar controles com gamepad bluetooth e melhorar o FPS em 1080p"></textarea>
+      <div class="compose-foot">
+        <span class="counter"><span id="count">0</span>/2000</span>
+        <button class="btn primary" type="submit" id="btnSend">Publicar comando</button>
+      </div>
+      <p class="compose-note" id="composeNote"></p>
+    </form>
+  </section>
+
+  <!-- ============================ FEED ============================ -->
+  <section id="feed" class="wrap band">
+    <div class="band-head">
+      <h2>Comandos da comunidade</h2>
+      <div class="feed-tools">
+        <span class="pill muted">ordenado por curtidas</span>
+        <button id="btnReload" class="btn ghost small" type="button">Atualizar</button>
+      </div>
+    </div>
+    <p class="feed-legend">
+      <span class="dot you"></span> sua mensagem &nbsp;·&nbsp;
+      <span class="dot goal"></span> meta <code>/goal</code> &nbsp;·&nbsp;
+      <span class="dot blocked"></span> bloqueada (não executável)
+    </p>
+    <div id="list" class="list" aria-live="polite">
+      <div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div>
+    </div>
+    <p id="empty" class="empty" hidden>Nenhum comando ainda. Seja o primeiro a escrever o que a IA deve fazer.</p>
+  </section>
+
+</main>
+
+<footer class="foot">
+  <div class="wrap foot-in">
+    <p>Far Cry 2 é uma marca da Ubisoft. Este é um projeto de fãs sem fins lucrativos e não é afiliado à Ubisoft.</p>
+    <p class="foot-meta">Comandos e votos são moderados pela IA; nada que quebre o projeto é executado.</p>
+  </div>
+</footer>
+
+<!-- ============================ MODAIS ============================ -->
+<div class="modal" id="consentModal" hidden>
+  <div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="consentTitle">
+    <p class="modal-kicker">antes de continuar</p>
+    <h3 id="consentTitle">Seu IP vira a sua conta</h3>
+    <p>
+      Para você enviar comandos, curtir e ter um perfil, guardamos o seu
+      <strong>endereço IP</strong> no Supabase. Ele funciona como a sua conta:
+      é o que identifica os seus envios e impede curtidas repetidas.
+    </p>
+    <ul class="consent-list">
+      <li>Guardamos: IP, seu <code>@usuario</code>, a URL da capa e o que você escrever.</li>
+      <li>Não pedimos e-mail, senha nem login de rede social.</li>
+      <li>Você pode pedir a remoção do seu conteúdo quando quiser.</li>
+    </ul>
+    <p class="consent-fine">Ao clicar em “Concordar e continuar” você autoriza esse uso.</p>
+    <div class="modal-actions">
+      <button class="btn ghost" id="consentDecline" type="button">Não concordo</button>
+      <button class="btn primary" id="consentAccept" type="button">Concordar e continuar</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal" id="profileModal" hidden>
+  <div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="profileTitle">
+    <p class="modal-kicker">sua conta</p>
+    <h3 id="profileTitle">Perfil</h3>
+    <label class="field">
+      <span>Usuário</span>
+      <div class="field-in">
+        <span class="at">@</span>
+        <input id="inHandle" type="text" maxlength="24" placeholder="exemploUsuario" autocomplete="off" spellcheck="false">
+      </div>
+      <small>2 a 24 caracteres: letras, números, ponto ou _</small>
+    </label>
+    <label class="field">
+      <span>URL da capa</span>
+      <input id="inAvatar" type="url" placeholder="https://…/minha-capa.png" autocomplete="off" spellcheck="false">
+      <small>Uma imagem para aparecer ao lado do seu nome</small>
+    </label>
+    <div class="profile-preview">
+      <span class="avatar big" id="prevAvatar" aria-hidden="true"></span>
+      <div><strong id="prevHandle">@visitante</strong><br><small id="prevSub">pré-visualização</small></div>
+    </div>
+    <p class="compose-note" id="profileNote"></p>
+    <div class="modal-actions">
+      <button class="btn ghost" id="profileCancel" type="button">Cancelar</button>
+      <button class="btn primary" id="profileSave" type="button">Salvar</button>
+    </div>
+  </div>
+</div>
+
+<div id="toast" class="toast" hidden></div>
+
+<script src="config.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
