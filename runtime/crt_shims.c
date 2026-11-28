@@ -618,12 +618,18 @@ SHIM(lstrcmpi) { RET((uint32_t)(int32_t)strcasecmp(GSTR(ARG(0)), GSTR(ARG(1))), 
 
 SHIM(GetKeyboardState) {
     extern const uint8_t *user32_vk_states(void);
+    { extern int g_engine_input_log; extern unsigned g_gks_calls;
+      if (g_engine_input_log && (g_gks_calls++ < 3 || g_gks_calls % 600 == 0))
+          LOG("input: GetKeyboardState from engine %08x (call %u)", M32(c->r[4]), g_gks_calls); }
     if (ARG(0)) memcpy(MEM + ARG(0), user32_vk_states(), 256);
     RET(1, 1);
 }
 
 SHIM(GetAsyncKeyState) {
     extern const uint8_t *user32_vk_states(void);
+    { extern int g_engine_input_log; extern unsigned g_gaks_calls;
+      if (g_engine_input_log && (g_gaks_calls++ < 5))
+          LOG("input: GetAsyncKeyState(%02x) from engine %08x", ARG(0) & 0xFF, M32(c->r[4])); }
     RET((user32_vk_states()[ARG(0) & 0xFF] & 0x80) ? 0x8000 : 0, 1);
 }
 

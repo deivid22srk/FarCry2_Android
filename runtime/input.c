@@ -11,6 +11,7 @@ static struct {
 } g_virt;
 static uint32_t g_packet;
 static int g_nintendo;  /* swap A/B and X/Y on physical controllers */
+unsigned g_xi_calls;
 
 void input_set_nintendo(int on) { g_nintendo = on; g_packet++; }
 
@@ -230,6 +231,9 @@ void usm_input_update(void) {
 
 SHIM(XInputGetState) {
     uint32_t i = ARG(0);
+    { extern int g_engine_input_log; extern unsigned g_xi_calls;
+      if (g_engine_input_log && (g_xi_calls++ < 3 || g_xi_calls % 600 == 0))
+          LOG("input: XInputGetState(%u) from engine %08x (call %u)", i, M32(c->r[4]), g_xi_calls); }
     if (!connected(i)) RET(1167, 2);
     fill_state((int)i, ARG(1));
     RET(0, 2);

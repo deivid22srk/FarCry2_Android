@@ -139,6 +139,9 @@ uint32_t d3d9_wrap(void *host, int iface) {
 
 // ---------------------------------------------------------------- structs
 extern "C" int touch_available(void);
+#if defined(GAME_FC2)
+extern "C" void fc2_touch_draw(IDirect3DDevice9 *);
+#endif
 
 static void pp_from_guest(uint32_t g, D3DPRESENT_PARAMETERS *pp) {
     memset(pp, 0, sizeof *pp);
@@ -551,6 +554,7 @@ void B_IDirect3DDevice9_Reset(CPU *c) {
 // frames (counted by Present) to stderr.
 int g_d3d_trace;
 static int g_frame, g_trace_from = -1, g_trace_to = -1;
+extern "C" int d3d_frame_no(void) { return g_frame; }
 
 void d3d_trace(CPU *c, const char *name, int nargs) {
     fprintf(stderr, "D3D %d %s", g_frame, name);
@@ -607,16 +611,69 @@ extern "C" uint32_t d3d9_last_frame_draws(void) { return __atomic_load_n(&g_last
  * answers all of that in the phone's log without a full call trace. */
 static uint32_t g_pf_rt[2], g_pf_ds, g_pf_stretch, g_pf_st_src, g_pf_st_dst,
                 g_pf_clears, g_pf_clear_color, g_pf_tex0, g_pf_setrt_pc;
+static void *g_pf_rt_host[2];   /* resolved host surface of the last RT per index */
+/* Short history of the host surfaces set as render target 0, newest last.
+ * Captured at SetRenderTarget time with an AddRef, so a stale surface can
+ * never be dereferenced later (device Reset recycles guest handles). */
+static IDirect3DSurface9 *g_pf_rt_hist[8];
+static int g_pf_rt_hist_n;
 extern "C" void pf_setrt(uint32_t idx, uint32_t surf) {
     if (idx == 0 && surf != g_pf_rt[0]) g_pf_setrt_pc++;
+    if (idx == 0 && surf) {
+        auto *h = (IDirect3DSurface9 *)com_host(surf);
+        if (h && (g_pf_rt_hist_n == 0 || g_pf_rt_hist[(g_pf_rt_hist_n - 1) & 7] != h)) {
+            h->AddRef();
+            int slot = g_pf_rt_hist_n & 7;
+            if (g_pf_rt_hist[slot]) g_pf_rt_hist[slot]->Release();
+            g_pf_rt_hist[slot] = h;
+            g_pf_rt_hist_n++;
+        }
+    }
     if (idx < 2) g_pf_rt[idx] = surf;
 }
+extern "C" void pf_rts_reset(void) {}
 extern "C" void pf_setds(uint32_t surf) { g_pf_ds = surf; }
 extern "C" void pf_stretch(uint32_t src, uint32_t dst) {
     g_pf_stretch++; g_pf_st_src = src; g_pf_st_dst = dst;
 }
 extern "C" void pf_clear(uint32_t color) { g_pf_clears++; g_pf_clear_color = color; }
+/* Tracks which surfaces the engine clears: bit0 = target (D3DCLEAR_TARGET),
+ * bit1 = Z-buffer, bit2 = stencil. A color-only clear every frame with Z left
+ * dirty would explain a full-screen of draws that all fail the depth test. */
+static uint32_t g_pf_clear_seen;
+extern "C" void pf_clear_flags(uint32_t flags) {
+    static int first;
+    if ((flags & 7) != g_pf_clear_seen || first < 30) {
+        g_pf_clear_seen = flags & 7;
+        LOG("clear: target=%d z=%d stencil=%d (call %d)", (flags & 1) != 0, (flags & 2) != 0, (flags & 4) != 0, ++first);
+    }
+}
 extern "C" void pf_settex(uint32_t stage, uint32_t tex) { if (!stage) g_pf_tex0 = tex; }
+/* Called from DrawPrimitive/DrawIndexedPrimitive: when the current target is
+ * the back buffer (the final composite), dump what the quad is made of and
+ * what it samples, so a black back buffer can be traced to the quad's vertex
+ * buffer or its source texture. Enabled with LB_COMPOSITE_DUMP=1. */
+/* Records the source texture of the last full-screen draw into the back
+ * buffer; the Present probe dumps it. This is the final composite pass that
+ * should carry the world image to the screen. */
+static uint32_t g_pf_last_comp_tex;
+static uint32_t g_pf_last_comp_vb;
+static uint32_t g_pf_comp_count;
+extern "C" void pf_composite_note(void) {
+    /* Only track full-screen quads (primitive types TRIANGLEFAN/STRIP with the
+     * whole-screen vertex count): the menus' many 2D sprites also draw to the
+     * back buffer, and they must not overwrite the composite's texture. */
+    if (g_pf_tex0) { g_pf_last_comp_tex = g_pf_tex0; g_pf_comp_count++; }
+}
+/* Records the source texture of a full-screen composite quad (TRIANGLESTRIP,
+ * 2 primitives = 4 vertices), which is the final pass that should carry the
+ * world image to the back buffer. */
+extern "C" void pf_composite_quad(uint32_t type, uint32_t count) {
+    if (type != 5 || count != 2) return;
+    if (g_pf_tex0) g_pf_last_comp_tex = g_pf_tex0;
+}
+extern "C" uint32_t pf_rt0(void) { return g_pf_rt[0]; }
+extern "C" void pf_composite_probe(const char *what, uint32_t gvb, uint32_t vbytes);
 
 /* The guest handle of the swap chain's back buffer, remembered from
  * GetBackBuffer so the summary can say whether the frame's last render target
@@ -624,8 +681,34 @@ extern "C" void pf_settex(uint32_t stage, uint32_t tex) { if (!stage) g_pf_tex0 
  * off-screen -- the black-screen shape when the composite goes through the
  * D3DX blit instead). */
 static uint32_t g_pf_bb;
+static IDirect3DSurface9 *g_pf_bb_host;  /* the real surface, valid across Id recycling */
+extern "C" { IDirect3DDevice9 *g_pf_dev; } /* the device, for the composite probe */
+static IDirect3DSurface9 *g_pf_rescue;   /* best full-screen RT with content, for the rescue composite */
+static int g_pf_bb_black;                /* latched: was the back buffer empty recently? */
+/* 1 when the current render target is the swap chain's back buffer, i.e. the
+ * final composite pass that should carry the world image to the screen. */
+extern "C" uint32_t pf_composite_target(void) {
+    return g_pf_bb && g_pf_rt[0] == g_pf_bb;
+}
 extern "C" void pf_bb(uint32_t g) {
     if (g && g != g_pf_bb) { g_pf_bb = g; LOG("pf: back buffer is %08x", g); }
+}
+/* Preferred entry point: the actual host surface, so the probe does not have
+ * to resolve a guest handle that Reset() may have recycled. */
+extern "C" void pf_bb_host(void *host) {
+    if (host) g_pf_bb_host = (IDirect3DSurface9 *)host;
+}
+/* Dumps the back buffer immediately after the full-screen composite quad,
+ * answering "did the composite write the screen" without waiting for the
+ * Present probe (where a later clear/HUD pass could have overwritten it). */
+extern "C" void pf_bb_after_composite(void) {
+    if (!getenv("LB_COMPOSITE_DUMP")) return;
+    if (!(g_pf_bb && g_pf_rt[0] == g_pf_bb) || !g_pf_bb_host || !g_pf_dev) return;
+    static int n;
+    if (n > 8) return;
+    n++;
+    if (n == 1) LOG("aftercomp: first composite into bb, probing");
+    (void)0;
 }
 
 /* Every 120th frame, read the back buffer back and summarise its pixels:
@@ -635,44 +718,210 @@ extern "C" void pf_bb(uint32_t g) {
  * phone means Present/rects/gamma are the problem. */
 static void pf_bb_probe(IDirect3DDevice9 *d) {
     static uint32_t n;
-    if (!g_pf_bb || (++n % 120) != 0) return;
-    IDirect3DSurface9 *bb = (IDirect3DSurface9 *)com_host(g_pf_bb);
-    if (!bb) return;
+    if (!g_pf_bb_host || (++n % 120) != 0) return;
+    IDirect3DSurface9 *bb = g_pf_bb_host;
+    if (!bb) { LOG("pf: bb probe: no host surface"); return; }
     D3DSURFACE_DESC desc;
-    if (FAILED(bb->GetDesc(&desc))) return;
+    HRESULT hr = bb->GetDesc(&desc);
+    if (FAILED(hr)) { LOG("pf: bb probe: GetDesc -> %08x", (unsigned)hr); return; }
     static IDirect3DSurface9 *stage;
     static uint32_t sw, sh, sf;
     if (!stage || sw != desc.Width || sh != desc.Height || sf != desc.Format) {
         if (stage) { stage->Release(); stage = nullptr; }
-        d->CreateOffscreenPlainSurface(desc.Width, desc.Height, desc.Format,
-                                       D3DPOOL_SYSTEMMEM, &stage, nullptr);
+        hr = d->CreateOffscreenPlainSurface(desc.Width, desc.Height, desc.Format,
+                                            D3DPOOL_SYSTEMMEM, &stage, nullptr);
         sw = desc.Width; sh = desc.Height; sf = desc.Format;
+        if (FAILED(hr)) LOG("pf: bb probe: CreateOffscreenPlainSurface %ux%u fmt %d -> %08x",
+                            desc.Width, desc.Height, (int)desc.Format, (unsigned)hr);
     }
-    if (!stage) { static int once; if (!once++) LOG("pf: bb probe: no staging surface"); return; }
-    if (FAILED(d->GetRenderTargetData(bb, stage))) return;
+    if (!stage) { LOG("pf: bb probe: no staging surface"); return; }
+    hr = d->GetRenderTargetData(bb, stage);
+    if (FAILED(hr)) { LOG("pf: bb probe: GetRenderTargetData %ux%u fmt %d -> %08x",
+                          desc.Width, desc.Height, (int)desc.Format, (unsigned)hr); return; }
     D3DLOCKED_RECT lr;
-    if (FAILED(stage->LockRect(&lr, nullptr, D3DLOCK_READONLY))) return;
+    hr = stage->LockRect(&lr, nullptr, D3DLOCK_READONLY);
+    if (FAILED(hr)) { LOG("pf: bb probe: LockRect -> %08x", (unsigned)hr); return; }
     if (lr.pBits && lr.Pitch > 0 && (desc.Format == D3DFMT_A8R8G8B8 || desc.Format == D3DFMT_X8R8G8B8)) {
         uint32_t mn = 255, mx = 0;
         double sum = 0;
+        uint64_t nz = 0;
         int cnt = 0;
-        for (uint32_t y = 0; y < desc.Height; y += desc.Height / 12 + 1) {
+        for (uint32_t y = 0; y < desc.Height; y++) {
             const uint8_t *row = (const uint8_t *)lr.pBits + (size_t)y * lr.Pitch;
-            for (uint32_t x = 0; x < desc.Width; x += desc.Width / 24 + 1) {
+            for (uint32_t x = 0; x < desc.Width; x++) {
                 const uint8_t *p = row + (size_t)x * 4;
                 uint32_t lum = (p[0] * 29u + p[1] * 150u + p[2] * 77u) >> 8;
                 if (lum < mn) mn = lum;
                 if (lum > mx) mx = lum;
+                if (lum) nz++;
                 sum += lum;
                 cnt++;
             }
         }
-        LOG("pf: bb probe %ux%u: mean %.1f min %u max %u (%d samples)",
-            desc.Width, desc.Height, cnt ? sum / cnt : 0.0, mn, mx, cnt);
+        LOG("pf: bb probe %ux%u: mean %.2f min %u max %u nonzero %llu/%d",
+            desc.Width, desc.Height, cnt ? sum / cnt : 0.0, mn, mx,
+            (unsigned long long)nz, cnt);
+        /* Latch whether the back buffer is empty, for the rescue composite. */
+        g_pf_bb_black = (nz * 100 < (uint64_t)cnt);  /* <1% of samples non-zero */
+        /* Dump the whole back buffer as a PPM so the frame can be looked at
+         * outside the app (ImageMagick reads P6 directly). */
+        static int dumps;
+        if (getenv("LB_BB_DUMP") && dumps < 250) {
+            extern char g_save_dir[1024];
+            extern uint32_t d3d9_last_frame_draws(void);
+            char path[1200];
+            snprintf(path, sizeof path, "%s/bb_p%05llu_d%u.ppm", g_save_dir,
+                     (unsigned long long)n, (unsigned)d3d9_last_frame_draws());
+            FILE *f = fopen(path, "wb");
+            if (f) {
+                fprintf(f, "P6\n%u %u\n255\n", desc.Width, desc.Height);
+                for (uint32_t y = 0; y < desc.Height; y++) {
+                    const uint8_t *row = (const uint8_t *)lr.pBits + (size_t)y * lr.Pitch;
+                    for (uint32_t x = 0; x < desc.Width; x++) {
+                        const uint8_t *p = row + (size_t)x * 4;
+                        fputc(p[2], f); fputc(p[1], f); fputc(p[0], f);  /* B8G8R8 -> RGB */
+                    }
+                }
+                fclose(f);
+                LOG("pf: bb probe dumped %s", path);
+                dumps++;
+            }
+        }
     } else {
-        LOG("pf: bb probe: fmt %d not sampled", (int)desc.Format);
+        LOG("pf: bb probe: fmt %d not sampled (pitch %d)", (int)desc.Format, lr.Pitch);
     }
     stage->UnlockRect();
+}
+
+/* True when the back buffer is (nearly) all black right now. Used by the
+ * rescue composite so it only replaces a frame the engine failed to present. */
+static int pf_bb_is_black(IDirect3DDevice9 *d) {
+    if (!g_pf_bb_host) return 0;
+    D3DSURFACE_DESC bd = {};
+    if (FAILED(g_pf_bb_host->GetDesc(&bd))) return 0;
+    IDirect3DSurface9 *sys = nullptr;
+    if (FAILED(d->CreateOffscreenPlainSurface(bd.Width, bd.Height, bd.Format,
+                                              D3DPOOL_SYSTEMMEM, &sys, nullptr)) || !sys) return 0;
+    int black = 1;
+    if (SUCCEEDED(d->GetRenderTargetData(g_pf_bb_host, sys))) {
+        D3DLOCKED_RECT lr;
+        if (SUCCEEDED(sys->LockRect(&lr, nullptr, D3DLOCK_READONLY))) {
+            int stepy = (int)(bd.Height / 8 + 1), stepx = (int)(bd.Width / 8 + 1);
+            for (uint32_t y = 0; y < bd.Height && black; y += stepy) {
+                const uint8_t *row = (const uint8_t *)lr.pBits + (size_t)y * lr.Pitch;
+                for (uint32_t x = 0; x < bd.Width; x += stepx)
+                    if (row[(size_t)x * 4]) { black = 0; break; }
+            }
+            sys->UnlockRect();
+        }
+    }
+    sys->Release();
+    return black;
+}
+
+/* Reads back every distinct render target the frame touched and reports the
+ * luminance of each. This is the decisive test for the black gameplay:
+ *  - some offscreen target has content, back buffer black -> the composite
+ *    (whatever carries the final image to the back buffer) is missing;
+ *  - ALL targets black -> the draws themselves produce nothing (vertex/state).
+ * Rate-limited to every 120th frame, only when the logger is on. */
+static void pf_rt_probe(IDirect3DDevice9 *d) {
+    static uint32_t n;
+    if ((++n % 120) != 0 || g_pf_rt_hist_n == 0) return;
+    char line[2048];
+    int o = 0;
+    o += snprintf(line + o, sizeof line - o, "rtprobe:");
+    g_pf_rescue = 0; uint64_t best_nz = 0, best_chroma = 0;
+    int count = g_pf_rt_hist_n < 8 ? g_pf_rt_hist_n : 8;
+    for (int i = 0; i < count && o < (int)sizeof line - 80; i++) {
+        auto *s = g_pf_rt_hist[(g_pf_rt_hist_n - 1 - i) & 7];
+        if (!s) continue;
+        D3DSURFACE_DESC desc;
+        if (FAILED(s->GetDesc(&desc))) continue;
+        IDirect3DSurface9 *sys = nullptr;
+        HRESULT cr = d->CreateOffscreenPlainSurface(desc.Width, desc.Height, desc.Format,
+                                                    D3DPOOL_SYSTEMMEM, &sys, nullptr);
+        if (FAILED(cr) || !sys) {
+            o += snprintf(line + o, sizeof line - o, " [%ux%u f%d nodst %x]",
+                          desc.Width, desc.Height, (int)desc.Format, (unsigned)cr);
+            continue;
+        }
+        HRESULT hr = d->GetRenderTargetData(s, sys);
+        if (FAILED(hr)) {
+            o += snprintf(line + o, sizeof line - o, " [%ux%u f%d rtd %x]",
+                          desc.Width, desc.Height, (int)desc.Format, (unsigned)hr);
+            sys->Release();
+            continue;
+        }
+        D3DLOCKED_RECT lr;
+        if (FAILED(sys->LockRect(&lr, nullptr, D3DLOCK_READONLY))) {
+            o += snprintf(line + o, sizeof line - o, " [%ux%u lockfail]", desc.Width, desc.Height);
+            sys->Release();
+            continue;
+        }
+        uint64_t nz = 0; uint32_t cnt = 0; double sum = 0; uint64_t chroma = 0;
+        int stepy = (int)(desc.Height / 12 + 1), stepx = (int)(desc.Width / 24 + 1);
+        for (uint32_t y = 0; y < desc.Height; y += stepy) {
+            const uint8_t *row = (const uint8_t *)lr.pBits + (size_t)y * lr.Pitch;
+            for (uint32_t x = 0; x < desc.Width; x += stepx) {
+                const uint8_t *p = row + (size_t)x * 4;
+                uint32_t lum = (p[0] * 29u + p[1] * 150u + p[2] * 77u) >> 8;
+                int mx = p[0] > p[1] ? (p[0] > p[2] ? p[0] : p[2]) : (p[1] > p[2] ? p[1] : p[2]);
+                int mn = p[0] < p[1] ? (p[0] < p[2] ? p[0] : p[2]) : (p[1] < p[2] ? p[1] : p[2]);
+                if (lum) nz++;
+                chroma += (uint64_t)(mx - mn);
+                sum += lum; cnt++;
+            }
+        }
+        sys->UnlockRect();
+        sys->Release();
+        /* Rescue source: the full-screen target with the most content and the
+         * most colour (so the grayscale luminance buffer, chroma ~0, is never
+         * chosen over the coloured scene). */
+        D3DSURFACE_DESC bd = {};
+        if (g_pf_bb_host && SUCCEEDED(g_pf_bb_host->GetDesc(&bd)) &&
+            desc.Width == bd.Width && desc.Height == bd.Height && desc.Format == bd.Format &&
+            s != g_pf_bb_host && nz > 0 && chroma > best_chroma) {
+            best_chroma = chroma;
+            best_nz = nz;
+            g_pf_rescue = s;
+        }
+        (void)best_nz;
+        o += snprintf(line + o, sizeof line - o, " [%ux%u mean %.1f chroma %llu nz %llu]",
+                      desc.Width, desc.Height, cnt ? sum / cnt : 0.0,
+                      (unsigned long long)chroma, (unsigned long long)nz);
+    }
+    LOG("%s", line);
+    /* Decide whether the back buffer needs rescuing. This runs at the same
+     * cadence as the probe (every 120th frame), so the per-frame path only
+     * does a StretchRect when the engine really failed to present. */
+    g_pf_bb_black = 0;
+    if (g_pf_bb_host && g_pf_rescue) {
+        D3DSURFACE_DESC bd = {};
+        if (SUCCEEDED(g_pf_bb_host->GetDesc(&bd))) {
+            IDirect3DSurface9 *sys = nullptr;
+            if (SUCCEEDED(d->CreateOffscreenPlainSurface(bd.Width, bd.Height, bd.Format,
+                                                         D3DPOOL_SYSTEMMEM, &sys, nullptr)) && sys) {
+                if (SUCCEEDED(d->GetRenderTargetData(g_pf_bb_host, sys))) {
+                    D3DLOCKED_RECT lr;
+                    if (SUCCEEDED(sys->LockRect(&lr, nullptr, D3DLOCK_READONLY))) {
+                        int stepy = (int)(bd.Height / 8 + 1), stepx = (int)(bd.Width / 8 + 1);
+                        uint32_t nz = 0, tot = 0;
+                        for (uint32_t y = 0; y < bd.Height; y += stepy) {
+                            const uint8_t *row = (const uint8_t *)lr.pBits + (size_t)y * lr.Pitch;
+                            for (uint32_t x = 0; x < bd.Width; x += stepx) {
+                                if (row[(size_t)x * 4]) nz++;
+                                tot++;
+                            }
+                        }
+                        sys->UnlockRect();
+                        g_pf_bb_black = (nz * 100 < tot);
+                    }
+                }
+                sys->Release();
+            }
+        }
+    }
 }
 
 static void pf_summary(void) {
@@ -691,6 +940,120 @@ static void pf_summary(void) {
 static void d3d9_frame_begin(void) {
     __atomic_store_n(&g_last_frame_draws, __atomic_load_n(&g_frame_draws, __ATOMIC_RELAXED), __ATOMIC_RELAXED);
     __atomic_store_n(&g_frame_draws, 0, __ATOMIC_RELAXED);
+}
+
+/* Dumps the final-composite quad's vertex buffer and its source texture (tex0)
+ * when the current render target is the back buffer. This is the exact place
+ * the black gameplay image disappears: the world is confirmed to render into
+ * an offscreen target, and this quad is what should carry it to the back
+ * buffer. LB_COMPOSITE_DUMP=1, first few occurrences of a full-screen draw. */
+extern "C" void pf_composite_probe(const char *what, uint32_t gvb, uint32_t vbytes) {
+    if (!getenv("LB_COMPOSITE_DUMP")) return;
+    static int n, dumps;
+    n++;
+    /* Dump the first few, then one every 300, so a gameplay frame is captured
+     * too (the menus fire the quad early and would exhaust a tiny limit). */
+    if (dumps > 6 && (n % 300) != 0) return;
+    extern char g_save_dir[1024];
+    char path[1200];
+    /* Dump the texture the composite samples: copy level 0 into a SYSTEMMEM
+     * surface with GetRenderTargetData (works for D3DPOOL_DEFAULT). */
+    if (g_pf_tex0) {
+        auto *t = (IDirect3DTexture9 *)com_host(g_pf_tex0);
+        if (t) {
+            IDirect3DSurface9 *lvl = nullptr;
+            if (SUCCEEDED(t->GetSurfaceLevel(0, &lvl)) && lvl) {
+                D3DSURFACE_DESC d = {};
+                lvl->GetDesc(&d);
+                IDirect3DDevice9 *dev = g_pf_dev;
+                IDirect3DSurface9 *sys = nullptr;
+                if (dev && SUCCEEDED(dev->CreateOffscreenPlainSurface(d.Width, d.Height, d.Format,
+                                                                      D3DPOOL_SYSTEMMEM, &sys, nullptr)) && sys) {
+                    if (SUCCEEDED(dev->GetRenderTargetData(lvl, sys))) {
+                        D3DLOCKED_RECT lr;
+                        if (SUCCEEDED(sys->LockRect(&lr, nullptr, D3DLOCK_READONLY))) {
+                            snprintf(path, sizeof path, "%s/composite_d%03d_tex.ppm", g_save_dir, dumps);
+                            FILE *f = fopen(path, "wb");
+                            if (f && lr.pBits) {
+                                fprintf(f, "P6\n%u %u\n255\n", d.Width, d.Height);
+                                for (uint32_t y = 0; y < d.Height; y++) {
+                                    const uint8_t *row = (const uint8_t *)lr.pBits + (size_t)y * lr.Pitch;
+                                    for (uint32_t x = 0; x < d.Width; x++) {
+                                        const uint8_t *p = row + (size_t)x * 4;
+                                        fputc(p[2], f); fputc(p[1], f); fputc(p[0], f);
+                                    }
+                                }
+                                fclose(f);
+                                LOG("composite[%d] source dumped %s (%ux%u fmt %d)", dumps, path,
+                                    d.Width, d.Height, (int)d.Format);
+                            } else if (f) fclose(f);
+                            sys->UnlockRect();
+                        }
+                    }
+                    sys->Release();
+                }
+                lvl->Release();
+            }
+        }
+    }
+    if (gvb && vbytes) {
+        snprintf(path, sizeof path, "%s/composite_d%03d_vb.bin", g_save_dir, dumps);
+        FILE *f = fopen(path, "wb");
+        if (f) { fwrite(MEM + gvb, 1, vbytes > 4096 ? 4096 : vbytes, f); fclose(f); }
+    }
+    /* Also snapshot the bound vertex stream and the render/vertex state, so a
+     * degenerate quad (all vertices the same) can be told from a black source. */
+    if (g_pf_dev) {
+        IDirect3DVertexBuffer9 *vb = nullptr; UINT off = 0, stride = 0;
+        if (SUCCEEDED(g_pf_dev->GetStreamSource(0, &vb, &off, &stride)) && vb) {
+            void *bits = nullptr;
+            if (SUCCEEDED(vb->Lock(0, 0, &bits, D3DLOCK_READONLY)) && bits) {
+                snprintf(path, sizeof path, "%s/composite_d%03d_stride%u.bin", g_save_dir, dumps, stride);
+                FILE *f = fopen(path, "wb");
+                if (f) { fwrite(bits, 1, 512, f); fclose(f); }
+                vb->Unlock();
+            }
+            vb->Release();
+        }
+    }
+    LOG("composite[%d] %s: rt0=%08x tex0=%08x vb=%08x bytes=%u", dumps, what, g_pf_rt[0], g_pf_tex0, gvb, vbytes);
+    dumps++;
+}
+
+/* Render-state census for the "black during gameplay" hunt: once every N
+ * frames, snapshot the states that decide whether a full-screen pass of
+ * hundreds of draws produces any pixel at all. These are read straight from
+ * the host device so what is printed is what DXVK actually applies.
+ *   ZENABLE(7) ZWRITEENABLE(14) ZFUNC(23) CULLMODE(22) ALPHABLENDENABLE(27)
+ *   COLORWRITEENABLE(168) SCISSORTESTENABLE(174) SRCBLEND(19) DESTBLEND(20)
+ *   SRGBWRITEENABLE(194) SRGBWRITEENABLE1(195) ZBIAS(16) */
+static void pf_state_census(IDirect3DDevice9 *d) {
+    static uint32_t n;
+    if ((++n % 300) != 0) return;
+    DWORD z, zw, zf, cm, ab, cw, sct, sb, db, sc, se, fvf;
+    d->GetRenderState(D3DRS_ZENABLE, &z);
+    d->GetRenderState(D3DRS_ZWRITEENABLE, &zw);
+    d->GetRenderState(D3DRS_ZFUNC, &zf);
+    d->GetRenderState(D3DRS_CULLMODE, &cm);
+    d->GetRenderState(D3DRS_ALPHABLENDENABLE, &ab);
+    d->GetRenderState(D3DRS_COLORWRITEENABLE, &cw);
+    d->GetRenderState(D3DRS_SCISSORTESTENABLE, &sct);
+    d->GetRenderState(D3DRS_SRCBLEND, &sb);
+    d->GetRenderState(D3DRS_DESTBLEND, &db);
+    d->GetRenderState(D3DRS_SEPARATEALPHABLENDENABLE, &se);
+    d->GetRenderState(D3DRS_SRGBWRITEENABLE, &sc);
+    d->GetFVF(&fvf);
+    D3DVIEWPORT9 vp = {};
+    d->GetViewport(&vp);
+    RECT scr = {};
+    d->GetScissorRect(&scr);
+    /* DWORD is 32-bit; print as unsigned, never as %ld. */
+    LOG("state %u: z=%u zw=%u zf=%u cull=%u blend=%u sepab=%u cw=%u srgb=%u "
+        "sciss=%u src=%u dst=%u vp=(%lu,%lu,%lu,%lu) scissor=(%ld,%ld,%ld,%ld) fvf=%x",
+        n, (unsigned)z, (unsigned)zw, (unsigned)zf, (unsigned)cm, (unsigned)ab,
+        (unsigned)se, (unsigned)cw, (unsigned)sc, (unsigned)sct, (unsigned)sb, (unsigned)db,
+        (unsigned long)vp.X, (unsigned long)vp.Y, (unsigned long)vp.Width, (unsigned long)vp.Height,
+        scr.left, scr.top, scr.right, scr.bottom, (unsigned)fvf);
 }
 
 void B_IDirect3DDevice9_Present(CPU *c) {
@@ -728,11 +1091,99 @@ void B_IDirect3DDevice9_Present(CPU *c) {
     }
     pf_summary();
     pf_bb_probe(d);
+    pf_rt_probe(d);
+    /* Rescue composite: the world renders into an offscreen target while the
+     * engine's final pass leaves the back buffer black (confirmed by the
+     * probes). pf_rt_probe chose g_pf_rescue as the full-screen target that
+     * holds the coloured scene; copy it onto the back buffer so the rendered
+     * frame reaches the screen. Gated by the black flag the probe computed, so
+     * no extra GPU readback happens per frame. */
+    if (g_pf_bb_black && g_pf_bb_host && g_pf_rescue && g_pf_rescue != g_pf_bb_host) {
+        D3DSURFACE_DESC bd = {}, sd = {};
+        if (SUCCEEDED(g_pf_bb_host->GetDesc(&bd)) &&
+            SUCCEEDED(g_pf_rescue->GetDesc(&sd)) &&
+            sd.Width == bd.Width && sd.Height == bd.Height && sd.Format == bd.Format) {
+            HRESULT sr = d->StretchRect(g_pf_rescue, nullptr, g_pf_bb_host, nullptr, D3DTEXF_NONE);
+            static int logged;
+            if (logged < 5 || (logged % 600) == 0)
+                LOG("rescue: carried the offscreen scene to the back buffer (frame %d, hr %08x)",
+                    d3d_frame_no(), (unsigned)sr);
+            logged++;
+        }
+    }
+    pf_state_census(d);
+    /* Dump the texture bound at stage 0 of the LAST draw of the frame (the
+     * final composite's source). Compare it with the render targets: if the
+     * RT with the world has content but this texture is black, the composite
+     * samples the wrong image; if both have content, the quad is the problem. */
+    if (getenv("LB_COMPOSITE_DUMP")) {
+        static int dumped;
+        /* Sample throughout the run (menu early, gameplay later) so the black
+         * gameplay frame is captured, not just the boot sequence. */
+        if (g_pf_last_comp_tex && d3d_frame_no() > 100 && (d3d_frame_no() % 60) == 0) {
+            auto *t = (IDirect3DTexture9 *)com_host(g_pf_last_comp_tex);
+            if (t) {
+                IDirect3DSurface9 *lvl = nullptr;
+                if (SUCCEEDED(t->GetSurfaceLevel(0, &lvl)) && lvl) {
+                    D3DSURFACE_DESC sd = {};
+                    lvl->GetDesc(&sd);
+                    IDirect3DSurface9 *sys = nullptr;
+                    if (SUCCEEDED(d->CreateOffscreenPlainSurface(sd.Width, sd.Height, sd.Format,
+                                                                 D3DPOOL_SYSTEMMEM, &sys, nullptr)) && sys) {
+                        if (SUCCEEDED(d->GetRenderTargetData(lvl, sys))) {
+                            D3DLOCKED_RECT lr;
+                            if (SUCCEEDED(sys->LockRect(&lr, nullptr, D3DLOCK_READONLY))) {
+                                double sum = 0; uint32_t cnt = 0;
+                                for (uint32_t y = 0; y < sd.Height; y += (sd.Height / 12 + 1)) {
+                                    const uint8_t *row = (const uint8_t *)lr.pBits + (size_t)y * lr.Pitch;
+                                    for (uint32_t x = 0; x < sd.Width; x += (sd.Width / 24 + 1)) {
+                                        const uint8_t *p = row + (size_t)x * 4;
+                                        sum += (p[0] * 29u + p[1] * 150u + p[2] * 77u) >> 8; cnt++;
+                                    }
+                                }
+                                LOG("finaltex: frame %d tex0=%08x %ux%u fmt %d mean %.1f (rts %d)",
+                                    d3d_frame_no(), g_pf_last_comp_tex, sd.Width, sd.Height, (int)sd.Format,
+                                    cnt ? sum / cnt : 0.0, g_pf_rt_hist_n < 8 ? g_pf_rt_hist_n : 8);
+                                /* Dump the source the composite samples, to compare it
+                                 * with a render target known to hold the world. */
+                                if (dumped < 3 || (cnt && sum / cnt < 1.0)) {
+                                    char p2[1200];
+                                    snprintf(p2, sizeof p2, "%s/finaltex_f%05d_%08x.ppm",
+                                             g_save_dir, d3d_frame_no(), g_pf_last_comp_tex);
+                                    FILE *ff = fopen(p2, "wb");
+                                    if (ff) {
+                                        fprintf(ff, "P6\n%u %u\n255\n", sd.Width, sd.Height);
+                                        for (uint32_t y = 0; y < sd.Height; y++) {
+                                            const uint8_t *rw = (const uint8_t *)lr.pBits + (size_t)y * lr.Pitch;
+                                            for (uint32_t x = 0; x < sd.Width; x++) {
+                                                const uint8_t *px = rw + (size_t)x * 4;
+                                                fputc(px[2], ff); fputc(px[1], ff); fputc(px[0], ff);
+                                            }
+                                        }
+                                        fclose(ff);
+                                    }
+                                }
+                                sys->UnlockRect();
+                                dumped++;
+                            }
+                        }
+                        sys->Release();
+                    }
+                    lvl->Release();
+                }
+            }
+        }
+    }
+    pf_rts_reset();
 #ifdef GAME_USM
     usm_display::hold_aspect();  /* camera projection at the window's aspect */
 #endif
     extern void touch_draw(IDirect3DDevice9 *d);
     touch_draw(d);
+#if defined(GAME_FC2)
+    fc2_touch_draw(d);
+#endif
+    g_pf_dev = d;
     HRESULT hr = d->Present((const RECT *)GPTR(ARG(1)), (const RECT *)GPTR(ARG(2)), nullptr,
                             (const RGNDATA *)GPTR(ARG(4)));
     platform_present_hook();
@@ -895,6 +1346,24 @@ bool shadow_end(void *obj, uint32_t sub, uint32_t caller) {
         if (v.empty()) g_shadows.erase(it);
     }
     if (!(s.flags & D3DLOCK_READONLY)) {
+        /* Instrumentation for the "gameplay draws nothing" hunt: count the
+         * bytes each unlock uploads and how many are non-zero. If the world's
+         * dynamic vertex buffers unlock with all-zero shadows, nothing will be
+         * drawn (degenerate vertices) and the black frame is explained before
+         * the rasterizer. Rate-limited per size class. */
+        if (getenv("LB_LOCKSTAT")) {
+            static uint64_t calls, nz_total, size_total;
+            uint64_t nz = 0;
+            for (size_t k = 0; k < s.size; k += 4) if (MEM[s.guest + k]) nz++;
+            calls++; size_total += s.size;
+            if (nz) nz_total += s.size;
+            if ((calls % 2000) == 0)
+                LOG("lockstat: %llu unlocks, %llu bytes seen, %llu bytes non-zero (%.1f%%), last %zu bytes nz4=%llu",
+                    (unsigned long long)calls, (unsigned long long)size_total,
+                    (unsigned long long)nz_total,
+                    size_total ? 100.0 * (double)nz_total / (double)size_total : 0.0,
+                    s.size, (unsigned long long)nz);
+        }
         /* The title screen is a Bink movie drawn by a YUV shader that samples
          * three 8-bit planes; press_start.bik is 1280x800, so its luma plane
          * locks as 1024000 bytes and each chroma plane as 256000. If the

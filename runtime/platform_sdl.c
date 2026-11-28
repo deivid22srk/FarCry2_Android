@@ -59,6 +59,14 @@ static int g_nscript;
 static Uint8 g_keys[SDL_NUM_SCANCODES];
 static int g_padonly;  /* LB_PADONLY=1: scripted keys drive only the virtual XInput pad */
 
+/* Scripted mouse for reaching the menus/gameplay from a headless run: the
+ * game's UI reads the system cursor (user32) and the DirectInput mouse, so a
+ * click is "move the virtual cursor to (x,y), then hold the button a few
+ * frames". LB_MOUSE="frame:x,y,btn[:frames],..." */
+typedef struct { int frame, len, x, y, btn; } MouseEv;
+static MouseEv g_mouse[128];
+static int g_nmouse;
+
 static void load_key_script(void) {
     const char *s = getenv("LB_KEYS");
     g_padonly = getenv("LB_PADONLY") && *getenv("LB_PADONLY") == '1';
@@ -72,6 +80,15 @@ static void load_key_script(void) {
         if (sc != SDL_SCANCODE_UNKNOWN) g_script[g_nscript++] = (KeyEv){fr, len, sc};
         else LOG("LB_KEYS: unknown key %s", name);
         if (*s == ',') s++;
+    }
+    const char *m = getenv("LB_MOUSE");
+    while (m && *m && g_nmouse < 128) {
+        int fr = 0, x = 0, y = 0, btn = 0, len = 6, n = 0;
+        if (sscanf(m, "%d:%d,%d,%d%n", &fr, &x, &y, &btn, &n) < 4) break;
+        m += n;
+        if (*m == ':') { m++; len = (int)strtol(m, (char **)&m, 10); }
+        g_mouse[g_nmouse++] = (MouseEv){fr, len, x, y, btn};
+        if (*m == ',') m++;
     }
 }
 
@@ -129,6 +146,28 @@ static void key_event(SDL_Scancode sc, int down) {
 /* Emits key events for scripted keys whose state changed this frame. */
 static void script_events(void) {
     static Uint8 prev[SDL_NUM_SCANCODES];
+    static Uint8 mouse_prev[128];
+    /* Scripted mouse: place the virtual cursor and hold the button for the
+     * event's length. The menus read the system cursor, so moving it is what
+     * selects the widget the button then activates. */
+    for (int i = 0; i < g_nmouse; i++) {
+        MouseEv *e = &g_mouse[i];
+        int active = g_frames >= e->frame && g_frames < e->frame + e->len;
+        int was = mouse_prev[i];
+        if (active != was) {
+            extern void user32_cursor_set(int, int);
+            extern void user32_mouse_button(int, int);
+            user32_cursor_set(e->x, e->y);
+            user32_mouse_button(e->btn, active);
+            if (g_log_level > 1)
+                LOG("LB_MOUSE: frame %d cursor (%d,%d) btn %d %s", g_frames, e->x, e->y,
+                    e->btn, active ? "down" : "up");
+            mouse_prev[i] = (Uint8)active;
+        } else if (active) {
+            extern void user32_cursor_set(int, int);
+            user32_cursor_set(e->x, e->y);  /* keep it put against relative motion */
+        }
+    }
     if (!g_nscript) return;
     Uint8 cur[SDL_NUM_SCANCODES] = {0};
     for (int i = 0; i < g_nscript; i++)
@@ -255,6 +294,9 @@ void platform_pump_events(void) {
         input_handle_event(&e);
         extern void touch_handle_event(const SDL_Event *e);
         touch_handle_event(&e);
+#if defined(GAME_FC2)
+        { extern void fc2_touch_handle_event(const SDL_Event *); fc2_touch_handle_event(&e); }
+#endif
     }
 #ifdef GAME_USM
     { extern void usm_input_update(void); usm_input_update(); }

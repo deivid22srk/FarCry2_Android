@@ -524,6 +524,10 @@ int main(int argc, char **argv) {
     { extern void rt_watchdog_start(void); rt_watchdog_start(); }
     /* dxvk writes its pipeline state cache to the working directory; keep the game folder clean */
     if (!getenv("DXVK_STATE_CACHE_PATH")) setenv("DXVK_STATE_CACHE_PATH", g_save_dir, 1);
+    /* Additive renderer switch: LB_RENDERER=dxvk (default) keeps real-time DXVK;
+     * LB_RENDERER=aot warms DXVK from the offline state cache built by the
+     * fc2-aot-vulkan tool. Never removes the DXVK path (see lb_render_mode.c). */
+    { extern void lb_render_mode_init(const char *); lb_render_mode_init(g_save_dir); }
     /* 0.2.6: no compile status HUD (as in 0.1.5); DXVK_HUD=portstatus enables it. */
     check_game_dir();
 #if defined(GAME_USM) || defined(GAME_FC2)
@@ -579,6 +583,9 @@ int main(int argc, char **argv) {
     bind_imports(g_exe_base);
     extern void touch_setup_guest(void);
     touch_setup_guest();
+#if defined(GAME_FC2)
+    { extern void fc2_touch_setup(void); fc2_touch_setup(); }
+#endif
     for (int i = 0; i < ndll; i++) {
         uint32_t args[3] = {g_dll_bases[i], 1, 0};
         if (dll_entries[i] && !rt_invoke(c, dll_entries[i], 3, args))

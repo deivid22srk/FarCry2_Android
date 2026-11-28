@@ -17,6 +17,13 @@ typedef struct { int kind; uint8_t prev[256]; uint32_t seq; } DIDev;
 
 static HComClass k_di8, k_didev;
 
+/* When set, log the engine-side caller of every device poll (see
+ * dev_GetDeviceState): the return address is the engine's own input driver,
+ * which is where a native touch device would be delivered. */
+int g_engine_input_log = 0;
+/* Call counters for the input paths the engine might use (filled by the shims). */
+unsigned g_gks_calls, g_gaks_calls;
+
 /* SDL scancode -> DIK code */
 static uint8_t dik_of(SDL_Scancode s) {
     if (s >= SDL_SCANCODE_A && s <= SDL_SCANCODE_Z) {
@@ -87,6 +94,19 @@ SHIM(dev_GetDeviceState) {
     DIDev *d = hcom_host(ARG(0));
     uint32_t n = ARG(1), p = ARG(2);
     memset(MEM + p, 0, n);
+    {   /* Which engine function polls this device: the caller's return address
+         * is the engine's input driver code. This is where a native touch
+         * device would be delivered (see TOUCH_HUD_DESIGN.md). Rate-limited. */
+        extern int g_engine_input_log;
+        if (g_engine_input_log) {
+            static uint32_t nk, nm;
+            uint32_t *esp = (uint32_t *)MEM;
+            uint32_t ret = M32(c->r[4]);   /* [ESP] = return address into Dunia */
+            if (d->kind == DEV_KEYBOARD) { if (nk++ < 3 || nk % 600 == 0) LOG("dinput: keyboard GetDeviceState from engine %08x (%u bytes)", ret, n); }
+            else { if (nm++ < 3 || nm % 600 == 0) LOG("dinput: mouse GetDeviceState from engine %08x (%u bytes)", ret, n); }
+            (void)esp;
+        }
+    }
     extern const uint8_t *platform_virtual_dik(void);
     const uint8_t *vd = platform_virtual_dik();
     if (d->kind == DEV_KEYBOARD) {

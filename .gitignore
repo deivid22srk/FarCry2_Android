@@ -56,3 +56,17 @@ port/
 log.txt
 *.log
 .DS_Store
+
+# --- local debugging artifacts (not part of the port) ----------------------
+/bb/
+/bbtmp/
+/rtx/
+/f2x/
+/cx/
+/shots/
+/gen_dl/
+bbscan.py
+int_*.log
+run*.log
+rebuild*.log
+rb*.log

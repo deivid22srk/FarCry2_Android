@@ -8,6 +8,13 @@ extern "C" void pf_stretch(uint32_t, uint32_t);
 extern "C" void pf_clear(uint32_t);
 extern "C" void pf_settex(uint32_t, uint32_t);
 extern "C" void pf_bb(uint32_t);
+extern "C" void pf_bb_host(void *);
+extern "C" void pf_clear_flags(uint32_t);
+extern "C" int d3d_frame_no(void);
+extern "C" void pf_composite_probe(const char *what, uint32_t gvb, uint32_t vbytes);
+extern "C" uint32_t pf_composite_target(void);
+extern "C" void pf_composite_quad(uint32_t type, uint32_t count);
+extern "C" void pf_bb_after_composite(void);
 
 static void B_IDirect3D9_QueryInterface(CPU *c) { com_QueryInterface(c); }
 static void B_IDirect3D9_AddRef(CPU *c) { com_AddRef(c); }
@@ -152,6 +159,7 @@ static void B_IDirect3DDevice9_GetBackBuffer(CPU *c) {
     auto r = bridge_call(self, &IDirect3DDevice9::GetBackBuffer, ARG(1), ARG(2), ARG(3), &out3);
     if (ARG(4)) M32(ARG(4)) = d3d9_wrap(out3, IFACE_IDirect3DSurface9);
     if (ARG(4)) pf_bb(M32(ARG(4)));
+    if (out3) pf_bb_host(out3);
     static int n;
     if (SUCCEEDED(r) && (n < 4 || (n % 200) == 0))
         LOG("GetBackBuffer(%u,%u) -> %08x", ARG(1), ARG(2), ARG(4) ? M32(ARG(4)) : 0);
@@ -304,7 +312,13 @@ static void B_IDirect3DDevice9_CreateOffscreenPlainSurface(CPU *c) {
 
 static void B_IDirect3DDevice9_SetRenderTarget(CPU *c) {
     IDirect3DDevice9 *self = (IDirect3DDevice9 *)com_host(ARG(0));
-    if (g_d3d_trace) d3d_trace(c, "IDirect3DDevice9::SetRenderTarget", 2);
+    if (g_d3d_trace) {
+        auto *s = (IDirect3DSurface9 *)com_host(ARG(2));
+        D3DSURFACE_DESC d = {};
+        if (s) s->GetDesc(&d);
+        fprintf(stderr, "D3D %d SetRenderTarget %u %08x %ux%u fmt %d\n", d3d_frame_no(),
+                ARG(1), ARG(2), d.Width, d.Height, (int)d.Format);
+    }
     pf_setrt(ARG(1), ARG(2));
     auto r = bridge_call(self, &IDirect3DDevice9::SetRenderTarget, ARG(1), (IDirect3DSurface9 *)com_host(ARG(2)));
     RET((uint32_t)r, 3);
@@ -354,6 +368,12 @@ static void B_IDirect3DDevice9_Clear(CPU *c) {
     IDirect3DDevice9 *self = (IDirect3DDevice9 *)com_host(ARG(0));
     if (g_d3d_trace) d3d_trace(c, "IDirect3DDevice9::Clear", 6);
     pf_clear(ARG(4));
+    {   /* What the engine clears each frame: a target that never clears Z is a
+         * depth-test-kills-everything suspect; one that clears only Z and not
+         * the color is the "black frame" suspect. Clear(Count=ARG(1),
+         * pRects=ARG(2), Flags=ARG(3), Color=ARG(4), Z=ARG(5), Stencil=ARG(6)). */
+        pf_clear_flags(ARG(3));
+    }
     auto r = bridge_call(self, &IDirect3DDevice9::Clear, ARG(1), GPTR(ARG(2)), ARG(3), ARG(4), ARGF(5), ARG(6));
     RET((uint32_t)r, 7);
 }
@@ -381,7 +401,13 @@ static void B_IDirect3DDevice9_MultiplyTransform(CPU *c) {
 
 static void B_IDirect3DDevice9_SetViewport(CPU *c) {
     IDirect3DDevice9 *self = (IDirect3DDevice9 *)com_host(ARG(0));
-    if (g_d3d_trace) d3d_trace(c, "IDirect3DDevice9::SetViewport", 1);
+    if (g_d3d_trace) {
+        const D3DVIEWPORT9 *vp = (const D3DVIEWPORT9 *)GPTR(ARG(1));
+        fprintf(stderr, "D3D %d SetViewport (%lu,%lu,%lu,%lu) zn=%g zf=%g\n", d3d_frame_no(),
+                vp ? (unsigned long)vp->X : 0, vp ? (unsigned long)vp->Y : 0,
+                vp ? (unsigned long)vp->Width : 0, vp ? (unsigned long)vp->Height : 0,
+                vp ? vp->MinZ : 0.0, vp ? vp->MaxZ : 0.0);
+    }
     auto r = bridge_call(self, &IDirect3DDevice9::SetViewport, GPTR(ARG(1)));
     RET((uint32_t)r, 2);
 }
@@ -926,6 +952,7 @@ static void B_IDirect3DSwapChain9_GetBackBuffer(CPU *c) {
     auto r = bridge_call(self, &IDirect3DSwapChain9::GetBackBuffer, ARG(1), ARG(2), &out2);
     if (ARG(3)) M32(ARG(3)) = d3d9_wrap(out2, IFACE_IDirect3DSurface9);
     if (ARG(3)) pf_bb(M32(ARG(3)));
+    if (out2) pf_bb_host(out2);
     RET((uint32_t)r, 4);
 }
 

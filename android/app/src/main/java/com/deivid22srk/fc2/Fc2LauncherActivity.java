@@ -459,7 +459,7 @@ public class Fc2LauncherActivity extends Activity {
         sectionTitle(left, "CONTROLES");
         toggle(left, "touch", "Controles de toque", "Camada de toque sobre o jogo: direcional, botões e câmera.", true);
         divider(left);
-        toggle(left, "hudctx", "HUD contextual", "Nos menus mostra só A e Start; no jogo, todos os botões.", false);
+        toggle(left, "hudctx", "HUD contextual", "Mostra só o que faz sentido em cada momento: em cutscene, só pular cena; no menu, só navegar; no jogo, todas as ações.", true);
         divider(left);
         toggle(left, "nintendo", "Layout Nintendo", "Troca A/B e X/Y (para quem vem do Switch).", false);
 

@@ -262,6 +262,15 @@ static void shim_bk_BinkDoFrame(CPU *c) {
  * unlock is one of the planes Bink was handed for the current frame. */
 uint32_t binkdiag_fb(void) { return g_bk_fb; }
 
+/* How many movies are open right now. The touch HUD uses it to tell a
+ * cutscene/intro video (only a "skip" control makes sense) from real gameplay.
+ * Every successful BinkOpen bumps it, every BinkClose drops it; the value is
+ * a small count, and a nonzero one means the game is playing a video. */
+static int g_bk_open;
+void binkdiag_video_open(void) { if (g_bk_open < 1000) g_bk_open++; }
+void binkdiag_video_close(void) { if (g_bk_open > 0) g_bk_open--; }
+int binkdiag_video_active(void) { return g_bk_open; }
+
 /* Desktop debugging: LB_BINK_FF=1 fast-forwards every video. ShouldSkip
  * answers 1 (the game then calls BinkNextFrame instead of BinkDoFrame, so no
  * plane is decoded) and BinkWait answers 0 (the loop never paces itself), so
@@ -276,6 +285,19 @@ static int bink_ff(void) {
 static void shim_ff_BinkShouldSkip(CPU *c) {
     if (bink_ff()) { RET(1, 1); }
     shim_bk_BinkShouldSkip(c);
+}
+
+/* BinkOpen/BinkClose wrappers that also track how many movies are open, for
+ * the touch HUD's cutscene context (see binkdiag_video_active). */
+void binkdiag_video_open(void);
+void binkdiag_video_close(void);
+static void shim_v_BinkOpen(CPU *c) {
+    shim_bk_BinkOpen(c);                     /* sets c->r[0] to the handle */
+    if (c->r[0]) binkdiag_video_open();      /* a real handle = a movie playing */
+}
+static void shim_v_BinkClose(CPU *c) {
+    shim_bk_BinkClose(c);
+    binkdiag_video_close();
 }
 
 static void shim_ff_BinkWait(CPU *c) {
@@ -297,10 +319,10 @@ static const struct { const char *name; ShimFn fn; } k_wrapped[] = {
     { "_BinkPause@8",                shim_bk_BinkPause },
     { "_BinkNextFrame@4",            shim_bk_BinkNextFrame },
     { "_BinkGoto@12",                shim_bk_BinkGoto },
-    { "_BinkClose@4",                shim_bk_BinkClose },
+    { "_BinkClose@4",                shim_v_BinkClose },
     { "_BinkRegisterFrameBuffers@8", shim_bk_BinkRegisterFrameBuffers },
     { "_BinkGetFrameBuffersInfo@8",  shim_bk_BinkGetFrameBuffersInfo },
-    { "_BinkOpen@8",                 shim_bk_BinkOpen },
+    { "_BinkOpen@8",                 shim_v_BinkOpen },
     { "_BinkLogoAddress@0",          shim_bk_BinkLogoAddress },
     { "_BinkDoFrame@4",              shim_bk_BinkDoFrame },
     { "_BinkOpenDirectSound@4",      shim_bk_BinkOpenDirectSound },

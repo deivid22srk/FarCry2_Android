@@ -73,7 +73,13 @@ const uint32_t G_ASPECT = 0x94C070, G_ASPECT_MENU = 0xAD7294, ASPECT_FROM_RES = 
 bool available() {
     if (!g_decided) {
         g_decided = true;
-#ifdef __ANDROID__
+#ifdef GAME_FC2
+        /* Far Cry 2 has its own touch layer (runtime/touch_fc2.cpp): the generic
+         * overlay here writes Batman/Marvel globals and presses a virtual pad,
+         * which is wrong for this game. Keep it off so only the dedicated
+         * layer draws and drives input. */
+        g_available = false;
+#elif defined(__ANDROID__)
         g_available = true;
 #else
         const char *e = getenv("LB_TOUCH");
