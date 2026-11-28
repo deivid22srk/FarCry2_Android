@@ -529,6 +529,19 @@ int main(int argc, char **argv) {
      * fc2-aot-vulkan tool. Never removes the DXVK path (see lb_render_mode.c). */
     { extern void lb_render_mode_init(const char *); lb_render_mode_init(g_save_dir); }
     /* 0.2.6: no compile status HUD (as in 0.1.5); DXVK_HUD=portstatus enables it. */
+    /* Optional FPS overlay: the launcher writes a 6th field in touch.cfg. Read
+     * it before DXVK initializes, and enable DXVK's own HUD. */
+    if (!getenv("DXVK_HUD")) {
+        char cfgp[1100];
+        snprintf(cfgp, sizeof cfgp, "%s/touch.cfg", g_save_dir);
+        FILE *cf = fopen(cfgp, "r");
+        if (cf) {
+            int t, nn, k, l, hc, fps = 0;
+            if (fscanf(cf, "%d %d %d %d %d %d", &t, &nn, &k, &l, &hc, &fps) >= 6 && fps)
+                setenv("DXVK_HUD", "fps", 1);
+            fclose(cf);
+        }
+    }
     check_game_dir();
 #if defined(GAME_USM) || defined(GAME_FC2)
     {   /* CI "app-only" builds carry ci/gen_stub instead of recompiled code:

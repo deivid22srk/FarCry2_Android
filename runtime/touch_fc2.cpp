@@ -214,8 +214,17 @@ void apply_input() {
     int rx = 0, ry = 0;
     for (auto &f : g_f) {
         if (!f.used || !f.camera) continue;
-        int dx = 0, dy = 0; platform_mouse_take(&dx, &dy);
-        rx += dx * 60; ry += -dy * 60;
+        /* Absolute deflection from where the finger landed, like a real right
+         * stick: holding it deflected turns the camera continuously and it
+         * recentres when the finger lifts. Mouse deltas only lasted one event,
+         * so a finger that stopped moving stopped turning and the camera felt
+         * dead. */
+        float cx = (f.x - f.sx) * g_aspect / STICK_R;
+        float cy = (f.y - f.sy) / STICK_R;
+        float l = std::sqrt(cx * cx + cy * cy);
+        if (l > 1) { cx /= l; cy /= l; }
+        rx = (int)(cx * 32767);
+        ry = (int)(-cy * 32767);
     }
     if (rx > 32767) rx = 32767; if (rx < -32767) rx = -32767;
     if (ry > 32767) ry = 32767; if (ry < -32767) ry = -32767;
@@ -268,14 +277,6 @@ extern "C" void fc2_touch_handle_event(const SDL_Event *e) {
         f->stick = st; f->camera = cam;
     }
     if (!f) return;
-    if (f->camera && !down && !up) {
-        int w = 0, h = 0; platform_window_size(&w, &h);
-        /* The engine reads look from the pad's right stick, so accumulate the
-         * drag as a right-stick deflection (see apply_input) rather than mouse
-         * deltas. platform_mouse_take is turned into rx/ry there; here we just
-         * keep the per-event delta in the finger for the frame's total. */
-        platform_mouse_add((int)((x - f->x) * w * 2.f), (int)((y - f->y) * h * 2.f));
-    }
     f->x = x; f->y = y;
     if (up) f->used = false;
     apply_input();
@@ -407,6 +408,7 @@ void load_icons(IDirect3DDevice9 *d) {
 extern "C" void fc2_touch_draw(IDirect3DDevice9 *d) {
     if (!touch_on || !fc2_touch_available()) return;
     ctx_tick();
+    apply_input();   /* keep the pad in sync every frame (camera hold + release) */
 
     IDirect3DSurface9 *bb = nullptr;
     if (FAILED(d->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &bb))) return;

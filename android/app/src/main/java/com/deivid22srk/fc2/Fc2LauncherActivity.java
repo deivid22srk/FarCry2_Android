@@ -472,6 +472,8 @@ public class Fc2LauncherActivity extends Activity {
         sectionTitle(right, "VÍDEO E DIAGNÓSTICO");
         toggle(right, "vsync", "Sincronia vertical", "Limita o framerate ao do display. Desligue para medir o teto.", true);
         divider(right);
+        toggle(right, "fps", "Contador de FPS (DXVK)", "Mostra o FPS do DXVK no canto da tela durante o jogo.", false);
+        divider(right);
 
         TextView l1 = tv("Nível de log", 15, TEXT, medium);
         right.addView(l1);
@@ -577,12 +579,13 @@ public class Fc2LauncherActivity extends Activity {
     }
 
     private void resetDefaults() {
-        prefs.edit().putBoolean("touch", true).putBoolean("hudctx", false)
+        prefs.edit().putBoolean("touch", true).putBoolean("hudctx", true)
                 .putBoolean("nintendo", false).putBoolean("vsync", true)
+                .putBoolean("fps", false)
                 .putInt("loglevel", 1).apply();
         for (Map.Entry<String, CompoundButton> e : toggles.entrySet()) {
             String k = e.getKey();
-            boolean def = k.equals("touch") || k.equals("vsync");
+            boolean def = k.equals("touch") || k.equals("vsync") || k.equals("hudctx");
             e.getValue().setChecked(def);
         }
         logLevel = 1;
@@ -905,7 +908,28 @@ public class Fc2LauncherActivity extends Activity {
         String c = driverChoice();
         if (c.isEmpty() || c.equals("system")) return "";
         File d = new File(driversDir(), c);
-        return new File(d, "libvulkan.so").exists() ? d.getAbsolutePath() : "";
+        return hasDriverLib(d) ? d.getAbsolutePath() : "";
+    }
+
+    /* Any arm64 .so in the folder counts: the runtime now loads the driver by
+     * its own name (libvulkan_freedreno.so, vulkan.purple.so, custom_vulkan.so,
+     * ...) instead of forcing libvulkan.so, which collided with the system
+     * loader and made every Turnip pack fail with "undefined symbol: HMI". */
+    private static boolean hasDriverLib(File dir) {
+        File[] fs = dir.listFiles();
+        if (fs == null) return false;
+        for (File f : fs) {
+            String n = f.getName();
+            if (f.isFile() && n.endsWith(".so")
+                    && (n.contains("vulkan") || countSos(fs) == 1)) return true;
+        }
+        return false;
+    }
+
+    private static int countSos(File[] fs) {
+        int n = 0;
+        for (File f : fs) if (f.isFile() && f.getName().endsWith(".so")) n++;
+        return n;
     }
 
     private java.util.List<String> installedDrivers() {
@@ -913,7 +937,7 @@ public class Fc2LauncherActivity extends Activity {
         File[] fs = driversDir().listFiles();
         if (fs == null) return out;
         for (File f : fs)
-            if (f.isDirectory() && new File(f, "libvulkan.so").exists()) out.add(f.getName());
+            if (f.isDirectory() && hasDriverLib(f)) out.add(f.getName());
         java.util.Collections.sort(out);
         return out;
     }
@@ -1253,14 +1277,6 @@ public class Fc2LauncherActivity extends Activity {
 
         File src = lib.getParentFile();
         if (src == null) src = tmp;
-        if (!lib.getName().equals("libvulkan.so")) {
-            /* the hooked loader looks for exactly libvulkan.so: normalize */
-            try (java.io.InputStream in = new java.io.FileInputStream(lib);
-                 java.io.OutputStream out = new java.io.FileOutputStream(new File(src, "libvulkan.so"))) {
-                copy(in, out);
-            }
-            ilog("renomeada para libvulkan.so");
-        }
         ilog("instalando de " + src);
 
         String name = slug(label);
@@ -1271,7 +1287,7 @@ public class Fc2LauncherActivity extends Activity {
         deleteRecursive(tmp);
         new File(getCacheDir(), "driver-import.bin").delete();
 
-        if (!new File(dst, "libvulkan.so").isFile())
+        if (!hasDriverLib(dst))
             throw new java.io.IOException("instalação incompleta em " + dst);
 
         prefs.edit().putString("driver", dst.getName()).apply();
@@ -1289,8 +1305,14 @@ public class Fc2LauncherActivity extends Activity {
         File dst = new File(driversDir(), name);
         for (int i = 2; dst.exists(); i++) dst = new File(driversDir(), name + "-" + i);
         if (!dst.mkdirs()) throw new java.io.IOException("não foi possível criar " + dst);
+        /* Keep the library's own name. Calling it libvulkan.so made the Android
+         * linker hand back the already-loaded system loader instead (same
+         * SONAME), which lost the HMI symbol and produced the "No adapters
+         * found" / CreateDevice 8876086c loop. */
+        String libName = so.getName();
+        if (!libName.endsWith(".so")) libName = "libvulkan_custom.so";
         try (java.io.InputStream in = new java.io.FileInputStream(so);
-             java.io.OutputStream out = new java.io.FileOutputStream(new File(dst, "libvulkan.so"))) {
+             java.io.OutputStream out = new java.io.FileOutputStream(new File(dst, libName))) {
             copy(in, out);
         }
         new File(getCacheDir(), "driver-import.bin").delete();
@@ -1307,14 +1329,14 @@ public class Fc2LauncherActivity extends Activity {
         collectSos(dir, 4, sos);
         File named = null;
         for (File f : sos) {
-            if (!f.getName().startsWith("libvulkan")) continue;
+            if (!f.getName().contains("vulkan")) continue;
             if (elfProblem(f) == null) return f;
-            if (named == null) named = f;   /* wrong-arch libvulkan: keep for the error */
+            if (named == null) named = f;   /* wrong-arch vulkan lib: keep for the error */
         }
         if (vulkanNamesOnly) return named != null ? named : null;
         File big = null;
         for (File f : sos) {
-            if (f.getName().startsWith("libvulkan") || f.length() < 2 * 1024 * 1024) continue;
+            if (f.getName().contains("vulkan") || f.length() < 2 * 1024 * 1024) continue;
             if (elfProblem(f) != null) continue;
             if (big == null || f.length() > big.length()) big = f;
         }
@@ -1464,13 +1486,14 @@ public class Fc2LauncherActivity extends Activity {
             }
         }
         try (Writer w = new OutputStreamWriter(new FileOutputStream(cfg))) {
-            /* touch nintendo skip-cutscenes log-level contextual-hud
+            /* touch nintendo skip-cutscenes log-level contextual-hud fps
              * (log: 0 off, 1 normal, 2 debug) */
             w.write((on("touch") ? "1" : "0") + " "
                     + (on("nintendo") ? "1" : "0") + " "
                     + skip + " "
                     + logLevel + " "
-                    + (on("hudctx") ? "1" : "0") + "\n");
+                    + (on("hudctx") ? "1" : "0") + " "
+                    + (on("fps") ? "1" : "0") + "\n");
             try (Writer v = new OutputStreamWriter(new FileOutputStream(new File(save, "vsync.cfg")))) {
                 v.write(on("vsync") ? "1\n" : "0\n");
             }

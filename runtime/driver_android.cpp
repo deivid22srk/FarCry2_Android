@@ -34,9 +34,12 @@
 
 #include <adrenotools/driver.h>
 #include <dlfcn.h>
+#include <dirent.h>
 #include <string>
 #include <unistd.h>
 #include <vector>
+#include <cstdio>
+#include <cstring>
 #include <sys/stat.h>
 #include <android/log.h>
 
@@ -97,11 +100,19 @@ typedef struct {
  * loader is alive; a negative sentinel means "the loader lacks
  * vkCreateInstance" (probe skipped, not a failure). */
 static const int PROBE_NO_CREATE = -1;
-static VkResult probe_devices(PFN_vkGetInstanceProcAddr gipa, uint32_t api_version,
-                              VkInstance *out_inst, std::vector<VkPhysicalDevice> *out_devs) {
+/* Resolve the instance-level entry points. Modern Android loaders refuse
+ * vkGetInstanceProcAddr(VK_NULL_HANDLE, <instance fn>) ("invalid
+ * vkGetInstanceProcAddr(VK_NULL_HANDLE,...)" in logcat), and the previous probe
+ * did exactly that, got null, and reported "probe unavailable" -- so a driver
+ * that enumerates no device was accepted and DXVK then warned "No adapters
+ * found" and looped on CreateDevice. Resolve through the loader handle with
+ * dlsym for the global entry points, and through the instance for the rest. */
+static VkResult probe_devices(PFN_vkGetInstanceProcAddr gipa, void *handle, uint32_t api_version,
+                              VkInstance *out_inst, std::vector<VkPhysicalDevice> *out_devs,
+                              const char **why) {
     auto vkCreateInstance = (PFN_vkCreateInstance)gipa(nullptr, "vkCreateInstance");
-    auto vkEnumeratePhysicalDevices = (PFN_vkEnumeratePhysicalDevices)gipa(nullptr, "vkEnumeratePhysicalDevices");
-    if (!vkCreateInstance || !vkEnumeratePhysicalDevices) return PROBE_NO_CREATE;
+    if (!vkCreateInstance && handle) vkCreateInstance = (PFN_vkCreateInstance)dlsym(handle, "vkCreateInstance");
+    if (!vkCreateInstance) { *why = "no vkCreateInstance"; return PROBE_NO_CREATE; }
 
     static const char probe_name[] = "fc2-driver-probe";
     ProbeAppInfo ai;
@@ -121,17 +132,23 @@ static VkResult probe_devices(PFN_vkGetInstanceProcAddr gipa, uint32_t api_versi
 
     VkInstance inst = nullptr;
     VkResult r = vkCreateInstance(&ci, nullptr, &inst);
-    if (r != 0) return r;
+    if (r != 0 || !inst) { *why = "vkCreateInstance failed"; return r; }
     *out_inst = inst;
+
+    /* vkEnumeratePhysicalDevices is an instance function: resolve it through the
+     * instance, not VK_NULL_HANDLE. */
+    auto vkEnumeratePhysicalDevices = (PFN_vkEnumeratePhysicalDevices)gipa(inst, "vkEnumeratePhysicalDevices");
+    if (!vkEnumeratePhysicalDevices) { *why = "no vkEnumeratePhysicalDevices"; return PROBE_NO_CREATE; }
 
     uint32_t n = 0;
     VkResult er = vkEnumeratePhysicalDevices(inst, &n, nullptr);
-    if (er != 0) return er;
-    if (!n) return 0;  /* enumerated fine, but nothing behind the loader */
+    if (er != 0) { *why = "enumerate(count) failed"; return er; }
+    if (!n) { *why = "instance reports 0 devices"; return 0; }
     if (n > 8) n = 8;
     out_devs->assign(n, nullptr);
     er = vkEnumeratePhysicalDevices(inst, &n, out_devs->data());
-    return er;
+    if (er != 0) { *why = "enumerate(list) failed"; return er; }
+    return 0;
 }
 
 /* The launcher validates packs on import; this is the last line of defence
@@ -148,6 +165,23 @@ static int usable_arm64_elf(const char *path) {
     if (h[4] != 2 /* 64-bit */ || h[5] != 1 /* little endian */) return 0;
     unsigned machine = h[18] | (h[19] << 8);
     return machine == 183;  /* EM_AARCH64 */
+}
+
+/* Copy a file whole. Returns 1 on success. */
+static int copy_file(const std::string &from, const std::string &to) {
+    FILE *in = fopen(from.c_str(), "rb");
+    if (!in) return 0;
+    FILE *out = fopen(to.c_str(), "wb");
+    if (!out) { fclose(in); return 0; }
+    char buf[1 << 16];
+    size_t n;
+    while ((n = fread(buf, 1, sizeof buf, in)) > 0) {
+        if (fwrite(buf, 1, n, out) != n) { fclose(in); fclose(out); return 0; }
+    }
+    int ok = !ferror(in);
+    fclose(in);
+    if (fclose(out) != 0) ok = 0;
+    return ok;
 }
 
 /* Opens the loader with `driver_dir` swapped in and proves it works.
@@ -171,7 +205,60 @@ extern "C" int usm_driver_open(const char *driver_dir, const char *native_lib_di
      * slash is not optional. */
     std::string dir(driver_dir);
     if (dir.back() != '/') dir += '/';
-    std::string lib = dir + "libvulkan.so";
+
+    /* The bug that made every Turnip pack fail with DXVK's "No adapters found"
+     * (and logcat's "couldn't find symbol 'HMI' in HAL library: undefined
+     * symbol: HMI"):
+     *
+     *   The launcher used to rename the user's driver to libvulkan.so. The app
+     *   already has the system Vulkan loader libvulkan.so mapped (DXVK and SDL
+     *   link against it -- see `readelf -d libdxvk_d3d9.so`: NEEDED
+     *   libvulkan.so.1). The Android linker keys shared libraries by SONAME, so
+     *   android_dlopen_ext("libvulkan.so") in the driver namespace found the
+     *   already-loaded system loader and returned *its* handle instead of the
+     *   custom driver. The system loader has no HMI symbol, and the hook's
+     *   loader (a copy of the same /system/lib64/libvulkan.so with a patched
+     *   SONAME) then reported "undefined symbol: HMI". No HMI -> no device -> 0
+     *   adapters -> CreateDevice 8876086c forever.
+     *
+     *   The drivers that work (Winlator, LibertyRecomp) always load the pack by
+     *   its own soname (libvulkan_freedreno.so, custom_vulkan.so); none of them
+     *   ever call it libvulkan.so. So: load <driver_dir>/<real>.so and keep the
+     *   real name. libadrenotools namespaces isolate it from the system loader,
+     *   so the collision cannot happen.
+     *
+     * Pick the most driver-looking .so: a name with "vulkan" first, else the
+     * largest arm64 ELF (a pack may also carry libc++_shared.so and friends). */
+    std::string lib, biggest;
+    long long biggest_size = -1;
+    {
+        DIR *d = opendir(dir.c_str());
+        if (d) {
+            struct dirent *e;
+            while ((e = readdir(d)) != nullptr) {
+                std::string name = e->d_name;
+                if (name.size() < 4 || name.compare(name.size() - 3, 3, ".so") != 0) continue;
+                std::string full = dir + name;
+                struct stat st2;
+                if (stat(full.c_str(), &st2) != 0 || !S_ISREG(st2.st_mode)) continue;
+                if (!usable_arm64_elf(full.c_str())) continue;
+                /* libvulkan.so is the collision trap: never choose it first. */
+                if (name != "libvulkan.so" && name.find("vulkan") != std::string::npos) {
+                    if (lib.empty()) lib = full;
+                } else if (name != "libvulkan.so") {
+                    if (st2.st_size > biggest_size) { biggest_size = st2.st_size; biggest = full; }
+                } else if (lib.empty()) {
+                    lib = full;   /* last resort; renamed below so it cannot collide */
+                }
+            }
+            closedir(d);
+        }
+    }
+    if (lib.empty()) lib = biggest;
+    if (lib.empty()) {
+        drvlog("driver: no usable .so found in %s, keeping the system driver", dir.c_str());
+        return 0;
+    }
 
     struct stat st;
     if (stat(lib.c_str(), &st) != 0 || !S_ISREG(st.st_mode)) {
@@ -183,6 +270,32 @@ extern "C" int usm_driver_open(const char *driver_dir, const char *native_lib_di
         return 0;
     }
 
+    /* libadrenotools resolves customDriverName through the driver namespace,
+     * which searches customDriverDir (default_library_path) as a directory.
+     * Pass the bare file name, together with the trailing-slash dir. */
+    const char *lib_name = strrchr(lib.c_str(), '/');
+    lib_name = lib_name ? lib_name + 1 : lib.c_str();
+
+    /* If the file is literally named libvulkan.so, the Android linker will
+     * still deduplicate it against the already-loaded system loader (same
+     * SONAME), so give the copy a name that cannot collide before handing it
+     * to libadrenotools. This is exactly what a real driver pack ships. */
+    if (strcmp(lib_name, "libvulkan.so") == 0) {
+        std::string safe = dir + "libvulkan_custom.so";
+        remove(safe.c_str());   /* ignore "no such file" */
+        if (copy_file(lib, safe)) {
+            drvlog("driver: %s collides with the system loader; using %s",
+                   lib.c_str(), safe.c_str());
+            lib = safe;
+            lib_name = "libvulkan_custom.so";
+        } else {
+            drvlog("driver: could not rename %s away from libvulkan.so; the system loader will "
+                   "shadow it (this is the \"undefined symbol: HMI\" case)", lib.c_str());
+        }
+    }
+
+    drvlog("driver: using %s", lib.c_str());
+
     /* Writable dir for the loader copies adrenotools patches (the official
      * example always passes one; below API 29 memfd may not exist and the
      * minSdk here is 28). */
@@ -192,7 +305,7 @@ extern "C" int usm_driver_open(const char *driver_dir, const char *native_lib_di
     dlerror();
     void *handle = adrenotools_open_libvulkan(RTLD_NOW | RTLD_LOCAL, ADRENOTOOLS_DRIVER_CUSTOM,
                                               tmp.c_str(), native_lib_dir, dir.c_str(),
-                                              "libvulkan.so", nullptr, nullptr);
+                                              lib_name, nullptr, nullptr);
     if (!handle) {
         /* Missing hook libraries, a namespace the kernel refuses, or a driver
          * built for another ABI all land here. The reason itself is only
@@ -214,9 +327,10 @@ extern "C" int usm_driver_open(const char *driver_dir, const char *native_lib_di
      * requested apiVersion refuses to create the instance outright). */
     VkInstance inst = nullptr;
     std::vector<VkPhysicalDevice> devs;
-    VkResult r = probe_devices(gipa, VK_PROBE_VERSION_1_1, &inst, &devs);
+    const char *why = "";
+    VkResult r = probe_devices(gipa, handle, VK_PROBE_VERSION_1_1, &inst, &devs, &why);
     if (r != 0 && r != PROBE_NO_CREATE && inst == nullptr)
-        r = probe_devices(gipa, VK_PROBE_VERSION_1_0, &inst, &devs);
+        r = probe_devices(gipa, handle, VK_PROBE_VERSION_1_0, &inst, &devs, &why);
 
     if (inst) {
         auto vdi = (PFN_vkDestroyInstance)gipa(inst, "vkDestroyInstance");
@@ -250,13 +364,25 @@ extern "C" int usm_driver_open(const char *driver_dir, const char *native_lib_di
         }
         if (vdi) vdi(inst, nullptr);
     } else if (r == PROBE_NO_CREATE) {
-        /* Loader so bare the probe cannot run: trust adrenotools' verdict. */
-        drvlog("driver: ACTIVE (probe unavailable) from %s", lib.c_str());
+        /* Loader so bare the probe cannot run. We cannot prove the driver
+         * works, and a driver whose ICD never comes up is the "black screen /
+         * CreateDevice 8876086c loop" shape. Only accept it when the user
+         * explicitly forces it (LB_DRIVER_FORCE=1); otherwise stay on the
+         * system driver, which always enumerates a device. */
+        const char *force = getenv("LB_DRIVER_FORCE");
+        if (!(force && *force == '1')) {
+            drvlog("driver: probe unavailable (%s) and LB_DRIVER_FORCE is not set -- keeping the "
+                   "system driver (set LB_DRIVER_FORCE=1 to use %s anyway)",
+                   why && *why ? why : "no detail", lib.c_str());
+            return 0;
+        }
+        drvlog("driver: ACTIVE (probe unavailable: %s, forced) from %s",
+               why && *why ? why : "no detail", lib.c_str());
     } else {
         /* vkCreateInstance failed through the custom loader on both tries:
          * the game would not get a device either. */
-        drvlog("driver: probe vkCreateInstance failed (VkResult %d) -- keeping the system driver",
-               (int)r);
+        drvlog("driver: probe vkCreateInstance failed (VkResult %d, %s) -- keeping the system driver",
+               (int)r, why && *why ? why : "no detail");
         return 0;
     }
 
