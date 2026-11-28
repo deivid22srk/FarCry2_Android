@@ -76,7 +76,7 @@ typedef void (*PFN_vkGetPhysicalDeviceProperties)(VkPhysicalDevice, void *);
 #define VK_PROBE_VERSION_1_1 0x00401000u
 #define VK_PROBE_VERSION_1_0 0x00400000u
 
-/* VkApplicationInfo (stable layout, 7 fields). */
+/* VkApplicationInfo — VK_STRUCTURE_TYPE_APPLICATION_INFO == 0. */
 typedef struct {
     uint32_t sType;
     const void *pNext;
@@ -87,12 +87,21 @@ typedef struct {
     uint32_t apiVersion;
 } ProbeAppInfo;
 
-/* VkInstanceCreateInfo up to the fields the probe sets. */
+/* VkInstanceCreateInfo — VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO == 1.
+ * A ordem dos campos importa: flags vem ANTES de pApplicationInfo, e as
+ * contagens/arrays de layer e extensão vêm depois. Se esses campos ficarem
+ * de fora, o loader caminha por cima deles e lê ponteiros de pilha aleatórios
+ * (foi isso que deu SIGSEGV no endereço 0 dentro de libvulkan.so, a partir de
+ * usm_driver_open). */
 typedef struct {
     uint32_t sType;
     const void *pNext;
-    const ProbeAppInfo *pApplicationInfo;
     uint32_t flags;
+    const ProbeAppInfo *pApplicationInfo;
+    uint32_t enabledLayerCount;
+    const char *const *ppEnabledLayerNames;
+    uint32_t enabledExtensionCount;
+    const char *const *ppEnabledExtensionNames;
 } ProbeInstanceInfo;
 
 /* Creates an instance and enumerates the devices the loader sees.
@@ -115,8 +124,8 @@ static VkResult probe_devices(PFN_vkGetInstanceProcAddr gipa, void *handle, uint
     if (!vkCreateInstance) { *why = "no vkCreateInstance"; return PROBE_NO_CREATE; }
 
     static const char probe_name[] = "fc2-driver-probe";
-    ProbeAppInfo ai;
-    ai.sType = 1;  /* VK_STRUCTURE_TYPE_APPLICATION_INFO */
+    ProbeAppInfo ai = {};
+    ai.sType = 0;  /* VK_STRUCTURE_TYPE_APPLICATION_INFO */
     ai.pNext = nullptr;
     ai.pApplicationName = probe_name;
     ai.applicationVersion = 1;
@@ -124,11 +133,13 @@ static VkResult probe_devices(PFN_vkGetInstanceProcAddr gipa, void *handle, uint
     ai.engineVersion = 1;
     ai.apiVersion = api_version;
 
-    ProbeInstanceInfo ci;
-    ci.sType = 0;  /* VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO */
+    ProbeInstanceInfo ci = {};
+    ci.sType = 1;  /* VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO */
     ci.pNext = nullptr;
-    ci.pApplicationInfo = &ai;
     ci.flags = 0;
+    ci.pApplicationInfo = &ai;
+    /* enabledLayerCount/ppEnabledLayerNames/enabledExtensionCount/
+     * ppEnabledExtensionNames ficam zero por causa do = {} */
 
     VkInstance inst = nullptr;
     VkResult r = vkCreateInstance(&ci, nullptr, &inst);
