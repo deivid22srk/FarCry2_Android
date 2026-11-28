@@ -87,6 +87,22 @@
     </p>
   </section>
 
+  <!-- ============================ SCREENSHOT ============================ -->
+  <section id="shot" class="wrap band">
+    <div class="band-head">
+      <h2>Como está ficando</h2>
+      <span class="pill">savana renderizada no Android</span>
+    </div>
+    <figure class="shot-figure">
+      <img src="img/gameplay.jpg" width="1280" height="576" loading="lazy"
+           alt="Captura do port: personagem em primeira pessoa numa savana, com o HUD de toque (direcional à esquerda, ações à direita) sobreposto.">
+      <figcaption>
+        Far Cry 2 rodando no celular (Turnip + DXVK), com o HUD de toque
+        contextual: direcional e câmera à esquerda, ações à direita.
+      </figcaption>
+    </figure>
+  </section>
+
   <!-- ============================ COMPOSE ============================ -->
   <section id="compose" class="wrap band">
     <div class="band-head">
@@ -117,6 +133,55 @@
       </div>
       <p class="compose-note" id="composeNote"></p>
     </form>
+  </section>
+
+  <!-- ============================ API KEY ============================ -->
+  <section id="contribuir" class="wrap band">
+    <div class="band-head">
+      <h2>Ajudar com uma API key</h2>
+      <span class="pill">Token Harbor</span>
+    </div>
+    <div class="donate">
+      <div class="donate-intro">
+        <p>
+          O port roda em cima do <a href="https://tokenharbor.ai/" target="_blank" rel="noopener">Token Harbor</a>.
+          Se você tem uma API key sobrando, doá-la deixa a IA funcionar por mais tempo —
+          as chaves entram numa fila e são usadas como reserva.
+        </p>
+        <p class="donate-warn">
+          <strong>Só funciona com e-mail verificado.</strong>
+          Uma API key do Token Harbor só é aceita depois que você confirma o e-mail da conta.
+          Chave sem verificação é recusada na validação (e o site avisa).
+        </p>
+        <ol class="donate-steps">
+          <li>Crie/abra sua conta em <a href="https://tokenharbor.ai/" target="_blank" rel="noopener">tokenharbor.ai</a>.</li>
+          <li><strong>Verifique o e-mail</strong> da conta.</li>
+          <li>Gere uma <strong>API key</strong> no painel e cole no campo ao lado.</li>
+        </ol>
+      </div>
+
+      <form id="keyForm" class="donate-form" autocomplete="off">
+        <label class="field">
+          <span>API key do Token Harbor</span>
+          <input id="apiKey" type="password" placeholder="thk_live_…" autocomplete="off" spellcheck="false">
+          <small>A chave é enviada por conexão segura, validada e adicionada ao roteador. Nunca aparece no site para outros usuários.</small>
+        </label>
+        <label class="field">
+          <span>Rótulo (opcional)</span>
+          <input id="keyLabel" type="text" maxlength="40" placeholder="ex.: chave da comunidade" autocomplete="off">
+        </label>
+        <div class="compose-foot">
+          <button class="btn primary" type="submit" id="btnKey">Enviar chave</button>
+          <span class="counter" id="keyCount"></span>
+        </div>
+        <p class="compose-note" id="keyNote"></p>
+
+        <div id="myKeys" class="mykeys" hidden>
+          <p class="mykeys-title">Suas chaves enviadas</p>
+          <ul id="myKeysList"></ul>
+        </div>
+      </form>
+    </div>
   </section>
 
   <!-- ============================ FEED ============================ -->

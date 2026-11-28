@@ -308,6 +308,51 @@
     } catch (e) { toast(e.message, "err"); }
   }
 
+  /* ----------------------------- API key -------------------------------- */
+  function keyBadge(status) {
+    const map = { pending: "na fila", added: "ativa", invalid: "recusada", rejected: "recusada" };
+    return `<span class="st ${esc(status)}">${map[status] || esc(status)}</span>`;
+  }
+
+  function paintMyKeys(keys) {
+    const box = $("myKeys"), ul = $("myKeysList");
+    if (!keys || !keys.length) { box.hidden = true; return; }
+    box.hidden = false;
+    ul.innerHTML = keys.map(k => `
+      <li>
+        <span class="mono">${esc(k.masked || "")}</span>
+        ${k.label ? `<span class="mono">${esc(k.label)}</span>` : ""}
+        ${keyBadge(k.status)}
+      </li>
+      ${k.error ? `<li><span class="mono">↳ ${esc(k.error)}</span></li>` : ""}
+    `).join("");
+  }
+
+  async function loadMyKeys() {
+    try { paintMyKeys(await rpc("fc2_my_api_keys")); }
+    catch (e) { /* ainda sem conta: silêncio */ }
+  }
+
+  async function submitApiKey(key, label) {
+    const note = $("keyNote");
+    note.className = "compose-note";
+    note.textContent = "enviando…";
+    $("btnKey").disabled = true;
+    try {
+      await rpc("fc2_submit_api_key", { p_key: key, p_label: label || null });
+      note.className = "compose-note ok";
+      note.textContent = "Chave enviada! Ela entra na fila, é validada e adicionada ao roteador. "
+        + "Se o e-mail do Token Harbor não estiver verificado, ela será recusada.";
+      $("apiKey").value = ""; $("keyLabel").value = "";
+      await loadMyKeys();
+    } catch (e) {
+      note.className = "compose-note err";
+      note.textContent = e.message;
+    } finally {
+      $("btnKey").disabled = false;
+    }
+  }
+
   /* ------------------------------- eventos ------------------------------ */
   function bind() {
     $("composeForm").addEventListener("submit", (e) => {
@@ -335,6 +380,17 @@
       const href = $("apkDownload").href;
       try { await navigator.clipboard.writeText(href); toast("Link copiado.", "ok"); }
       catch (_) { toast(href); }
+    });
+
+    $("keyForm").addEventListener("submit", (e) => {
+      e.preventDefault();
+      const key = $("apiKey").value.trim();
+      if (key.length < 12) {
+        $("keyNote").className = "compose-note err";
+        $("keyNote").textContent = "Cole uma API key válida do Token Harbor.";
+        return;
+      }
+      submitApiKey(key, $("keyLabel").value.trim());
     });
 
     // consentimento
@@ -365,8 +421,8 @@
    * que criam conta (registrar, publicar, curtir) esperam o aceite. */
   let refreshTimer = null;
   async function boot() {
-    await Promise.all([registerMe(), loadGoals()]);
-    if (!refreshTimer) refreshTimer = setInterval(() => loadGoals(), CFG.REFRESH_MS);
+    await Promise.all([registerMe(), loadGoals(), loadMyKeys()]);
+    if (!refreshTimer) refreshTimer = setInterval(() => { loadGoals(); loadMyKeys(); }, CFG.REFRESH_MS);
   }
 
   bind();
