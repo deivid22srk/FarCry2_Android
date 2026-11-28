@@ -8,7 +8,9 @@ window.FC2_CONFIG = {
   SUPABASE_URL: "https://hmxnfddozeoovrajjvvd.supabase.co",
   SUPABASE_ANON_KEY: "sb_publishable_fum3NEbdeS5NGunPZNmRGA_XzD8Iq-x",
 
-  /* repo público onde o CI mantém a release fixa "apk-latest" */
+  /* repo público onde o CI mantém a release fixa "apk-latest".
+   * A release e o nome do asset nunca mudam: o CI apaga e reenvia o APK a cada
+   * build, então esta URL é sempre a do APK mais recente. */
   GITHUB_REPO: "deivid22srk/FarCry2_Android",
   RELEASE_TAG: "apk-latest",
   APK_ASSET: "FarCry2.apk",

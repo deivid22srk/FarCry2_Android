@@ -5,8 +5,8 @@
  *     aceitar o site fala com o Supabase.
  *  2. `fc2_me` registra/retorna o perfil (o servidor lê o IP do cabeçalho).
  *  3. Os comandos vêm de `fc2_list_goals`; a curtida é `fc2_toggle_like`.
- *  4. O APK mais recente vem de `fc2_current_release` (a URL do GitHub que o
- *     CI grava a cada build), com um fallback direto para a API de releases.
+ *  4. O APK mais recente é um link fixo para a release `apk-latest`, que o CI
+ *     mantém atualizada (só a metadata é buscada na API do GitHub).
  *
  * Somente a chave publishable fica no cliente. Nenhuma tabela é exposta:
  * todas as operações passam por funções RPC `security definer`. */
@@ -82,56 +82,35 @@
   }
 
   /* -------------------------------- APK --------------------------------- */
+  /* A URL é fixa: o CI mantém sempre o APK mais recente na release
+   * "apk-latest" (apaga e reenvia o asset a cada build). A API de releases do
+   * GitHub é consultada só para mostrar data e tamanho; se falhar, o link
+   * continua funcionando. */
+  const APK_URL = `https://github.com/${CFG.GITHUB_REPO}/releases/download/${CFG.RELEASE_TAG}/${CFG.APK_ASSET}`;
+
   async function loadRelease() {
-    const badge = $("apkBadge"), name = $("apkName"), meta = $("apkMeta"),
-          dl = $("apkDownload"), hint = $("apkHint");
-    const fallbackUrl = `https://github.com/${CFG.GITHUB_REPO}/releases/download/${CFG.RELEASE_TAG}/${CFG.APK_ASSET}`;
-
-    let rel = null;
-    try { const rows = await rpc("fc2_current_release"); rel = Array.isArray(rows) ? rows[0] : rows; }
-    catch (e) { /* cai no fallback */ }
-
-    if (rel && (rel.apk_url || rel.github_url)) {
-      const url = rel.apk_url || rel.github_url;
-      dl.href = url;
-      dl.removeAttribute("aria-disabled");
-      name.textContent = CFG.APK_ASSET;
-      const bits = [];
-      if (rel.version) bits.push(rel.version);
-      if (rel.apk_size) bits.push(humanSize(rel.apk_size));
-      if (rel.created_at) bits.push(relTime(rel.created_at));
-      meta.textContent = bits.length ? bits.join(" · ") : "pronto para baixar";
-      badge.textContent = "disponível";
-      badge.className = "pill";
-      if (rel.sha256) hint.innerHTML = `sha256: <code>${esc(rel.sha256.slice(0, 32))}…</code> · ` + hint.innerHTML.replace(/^sha256:[^·]*· /, "");
-      return;
-    }
-
-    // fallback: a própria API pública de releases do GitHub
-    try {
-      const r = await fetch(`https://api.github.com/repos/${CFG.GITHUB_REPO}/releases/tags/${CFG.RELEASE_TAG}`,
-        { headers: { "Accept": "application/vnd.github+json" } });
-      if (r.ok) {
-        const j = await r.json();
-        const asset = (j.assets || []).find(a => a.name === CFG.APK_ASSET);
-        if (asset) {
-          dl.href = asset.browser_download_url;
-          dl.removeAttribute("aria-disabled");
-          name.textContent = asset.name;
-          meta.textContent = [j.name || j.tag_name, humanSize(asset.size), relTime(asset.updated_at || j.published_at)].filter(Boolean).join(" · ");
-          badge.textContent = "disponível";
-          badge.className = "pill";
-          return;
-        }
-      }
-    } catch (e) { /* segue para indisponível */ }
-
-    dl.href = fallbackUrl;
+    const badge = $("apkBadge"), name = $("apkName"), meta = $("apkMeta"), dl = $("apkDownload");
+    dl.href = APK_URL;
     dl.removeAttribute("aria-disabled");
     name.textContent = CFG.APK_ASSET;
-    meta.textContent = "link direto da release";
-    badge.textContent = "link direto";
-    badge.className = "pill muted";
+    badge.textContent = "mais recente";
+    badge.className = "pill";
+    meta.textContent = "baixando da release fixa do GitHub";
+
+    try {
+      const r = await fetch(
+        `https://api.github.com/repos/${CFG.GITHUB_REPO}/releases/tags/${CFG.RELEASE_TAG}`,
+        { headers: { "Accept": "application/vnd.github+json" } });
+      if (!r.ok) return;
+      const j = await r.json();
+      const asset = (j.assets || []).find(a => a.name === CFG.APK_ASSET);
+      if (asset) {
+        meta.textContent = [humanSize(asset.size), relTime(asset.updated_at || j.published_at)]
+          .filter(Boolean).join(" · ");
+      } else if (j.name) {
+        meta.textContent = j.name;
+      }
+    } catch (_) { /* sem metadata: o link segue valendo */ }
   }
 
   /* ------------------------------- perfil ------------------------------- */
@@ -382,12 +361,17 @@
   }
 
   /* -------------------------------- boot -------------------------------- */
+  /* O APK não depende do consentimento: baixar não coleta nada. Só as ações
+   * que criam conta (registrar, publicar, curtir) esperam o aceite. */
+  let refreshTimer = null;
   async function boot() {
-    await Promise.all([registerMe(), loadRelease(), loadGoals()]);
-    setInterval(() => { loadGoals(); loadRelease(); }, CFG.REFRESH_MS);
+    await Promise.all([registerMe(), loadGoals()]);
+    if (!refreshTimer) refreshTimer = setInterval(() => loadGoals(), CFG.REFRESH_MS);
   }
 
   bind();
+  loadRelease();                                  /* o download já funciona */
+  setInterval(() => loadRelease(), CFG.REFRESH_MS);
   state.consented = localStorage.getItem(CFG.CONSENT_STORAGE_KEY) === "1";
   if (state.consented) {
     boot();
