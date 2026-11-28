@@ -603,6 +603,22 @@ static volatile uint32_t g_frame_draws, g_last_frame_draws;
 extern "C" void d3d9_count_draw(void) { __atomic_add_fetch(&g_frame_draws, 1, __ATOMIC_RELAXED); }
 extern "C" uint32_t d3d9_last_frame_draws(void) { return __atomic_load_n(&g_last_frame_draws, __ATOMIC_RELAXED); }
 
+/* Diagnostic switch for the per-frame probes below. They read render targets
+ * back from the GPU (GetRenderTargetData), and a readback forces the GPU to
+ * finish and hand the pixels to the CPU: once gameplay starts adding render
+ * targets, up to eight full-screen readbacks land every 120 frames and the
+ * frame rate falls with them (measured on an Adreno 660: 51 -> 35 -> 22 fps as
+ * the target history filled up). None of that is needed to play -- it exists to
+ * diagnose the black-screen work. So by default the probes run rarely and over
+ * few targets, just enough for the rescue composite to know (a) which target
+ * holds the scene and (b) whether the back buffer came out empty; LB_PF_DIAG=1
+ * restores the full, chatty behaviour for debugging. */
+static int pf_diag(void) {
+    static int v = -1;
+    if (v < 0) { const char *e = getenv("LB_PF_DIAG"); v = e && *e && *e != '0'; }
+    return v;
+}
+
 /* Per-frame render summary, printed from Present. The story-mode black screen
  * shows nothing while the engine keeps drawing and the touch overlay stays
  * visible, so the question is where the scene went: which render target the
@@ -718,6 +734,12 @@ extern "C" void pf_bb_after_composite(void) {
  * phone means Present/rects/gamma are the problem. */
 static void pf_bb_probe(IDirect3DDevice9 *d) {
     static uint32_t n;
+    /* Purely diagnostic, and redundant with pf_rt_probe: both compute the same
+     * "back buffer is empty" flag (pf_rt_probe's write wins because it runs
+     * last), so pf_bb_probe's only unique work is the log line and the PPM
+     * dump. It reads the whole 2400x1080 back buffer back from the GPU, so it
+     * is skipped unless explicitly asked for. */
+    if (!pf_diag() && !getenv("LB_BB_DUMP")) return;
     if (!g_pf_bb_host || (++n % 120) != 0) return;
     IDirect3DSurface9 *bb = g_pf_bb_host;
     if (!bb) { LOG("pf: bb probe: no host surface"); return; }
@@ -827,11 +849,27 @@ static int pf_bb_is_black(IDirect3DDevice9 *d) {
  * Rate-limited to every 120th frame, only when the logger is on. */
 static void pf_rt_probe(IDirect3DDevice9 *d) {
     static uint32_t n;
+    /* This is what picks the rescue source for the black-screen composite, and
+     * each candidate costs a GPU readback (GetRenderTargetData forces the GPU to
+     * finish and copy the pixels to RAM). Reading all eight targets every probe
+     * is the most expensive thing this file does and it is only useful when the
+     * back buffer actually came out empty. So: read the back buffer first (one
+     * readback); if it has content -- the normal case once the composite works
+     * -- there is nothing to rescue and the target scan is skipped entirely.
+     * Only on a black back buffer do we scan for a source to copy from.
+     * LB_PF_DIAG=1 forces the full scan for debugging. */
     if ((++n % 120) != 0 || g_pf_rt_hist_n == 0) return;
+
+    int black = pf_bb_is_black(d);
+    g_pf_bb_black = black;
+    g_pf_rescue = 0;
+    if (pf_diag()) black = 1;   /* diagnosing: always scan */
+    if (!black) return;         /* nothing to rescue; skip the readbacks */
+
     char line[2048];
     int o = 0;
     o += snprintf(line + o, sizeof line - o, "rtprobe:");
-    g_pf_rescue = 0; uint64_t best_nz = 0, best_chroma = 0;
+    uint64_t best_nz = 0, best_chroma = 0;
     int count = g_pf_rt_hist_n < 8 ? g_pf_rt_hist_n : 8;
     for (int i = 0; i < count && o < (int)sizeof line - 80; i++) {
         auto *s = g_pf_rt_hist[(g_pf_rt_hist_n - 1 - i) & 7];
@@ -892,36 +930,9 @@ static void pf_rt_probe(IDirect3DDevice9 *d) {
                       (unsigned long long)chroma, (unsigned long long)nz);
     }
     LOG("%s", line);
-    /* Decide whether the back buffer needs rescuing. This runs at the same
-     * cadence as the probe (every 120th frame), so the per-frame path only
-     * does a StretchRect when the engine really failed to present. */
-    g_pf_bb_black = 0;
-    if (g_pf_bb_host && g_pf_rescue) {
-        D3DSURFACE_DESC bd = {};
-        if (SUCCEEDED(g_pf_bb_host->GetDesc(&bd))) {
-            IDirect3DSurface9 *sys = nullptr;
-            if (SUCCEEDED(d->CreateOffscreenPlainSurface(bd.Width, bd.Height, bd.Format,
-                                                         D3DPOOL_SYSTEMMEM, &sys, nullptr)) && sys) {
-                if (SUCCEEDED(d->GetRenderTargetData(g_pf_bb_host, sys))) {
-                    D3DLOCKED_RECT lr;
-                    if (SUCCEEDED(sys->LockRect(&lr, nullptr, D3DLOCK_READONLY))) {
-                        int stepy = (int)(bd.Height / 8 + 1), stepx = (int)(bd.Width / 8 + 1);
-                        uint32_t nz = 0, tot = 0;
-                        for (uint32_t y = 0; y < bd.Height; y += stepy) {
-                            const uint8_t *row = (const uint8_t *)lr.pBits + (size_t)y * lr.Pitch;
-                            for (uint32_t x = 0; x < bd.Width; x += stepx) {
-                                if (row[(size_t)x * 4]) nz++;
-                                tot++;
-                            }
-                        }
-                        sys->UnlockRect();
-                        g_pf_bb_black = (nz * 100 < tot);
-                    }
-                }
-                sys->Release();
-            }
-        }
-    }
+    /* g_pf_bb_black was decided from the single back-buffer readback above; a
+     * rescue source was found in the scan. The per-frame path only does a
+     * StretchRect when the engine really failed to present (g_pf_bb_black). */
 }
 
 static void pf_summary(void) {
@@ -1090,7 +1101,7 @@ void B_IDirect3DDevice9_Present(CPU *c) {
         }
     }
     pf_summary();
-    pf_bb_probe(d);
+    pf_bb_probe(d);   /* diagnostic only: self-gated on LB_PF_DIAG / LB_BB_DUMP */
     pf_rt_probe(d);
     /* Rescue composite: the world renders into an offscreen target while the
      * engine's final pass leaves the back buffer black (confirmed by the
