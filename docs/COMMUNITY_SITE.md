@@ -44,14 +44,24 @@ as funções `security definer` são executáveis. A chave no site é a
 | `fc2_profiles` | conta: `ip` (único), `handle`, `avatar_url`, `consented_at` |
 | `fc2_goals` | comandos: `body`, `is_goal`, `blocked`, `status` |
 | `fc2_likes` | curtidas (PK `goal_id` + `voter_id`) |
-| `fc2_releases` | aponta o APK atual (`github_url`, `sha256`, `is_current`) |
 | `fc2_me()` | registra/retorna o perfil do IP |
 | `fc2_update_profile(handle, avatar)` | grava `@usuario` e capa |
 | `fc2_post_goal(body)` | publica (marca `goal` e `blocked`) |
 | `fc2_toggle_like(goal_id)` | curte/descurte |
 | `fc2_list_goals()` | lista ordenada por curtidas + `liked`/`mine` |
 | `fc2_delete_goal(goal_id)` | apaga a própria mensagem |
-| `fc2_current_release()` | devolve a URL do APK mais recente |
+
+### O APK é um link fixo
+
+O site aponta direto para a release **`apk-latest`** do repositório público:
+
+```
+https://github.com/deivid22srk/FarCry2_Android/releases/download/apk-latest/FarCry2.apk
+```
+
+O workflow apaga e reenvia o asset dessa release a cada build, então a URL nunca
+muda e **nenhuma tabela precisa ser atualizada**. A API do GitHub é usada apenas
+para mostrar tamanho e data; o download funciona mesmo sem ela.
 
 ## A IA (o agente)
 
@@ -90,6 +100,7 @@ curl -X POST "https://api.netlify.com/api/v1/sites/97a0f561-7a88-4d6b-b62e-3eabf
 
 ## Segredos
 
-- GitHub Actions (repo `FarCry2_Android`): `SUPABASE_URL`, `SUPABASE_SERVICE_KEY`
-  — usados só para gravar a URL do APK depois do build.
 - O site usa apenas a chave publishable (pode ser pública).
+- O GitHub Actions não precisa de nenhum segredo do Supabase para o APK; o
+  workflow usa o próprio `GITHUB_TOKEN` para publicar na release `apk-latest`.
+  (Os secrets `SUPABASE_*` que existirem no repositório ficam sem uso.)
