@@ -308,7 +308,78 @@
     } catch (e) { toast(e.message, "err"); }
   }
 
-  /* ----------------------------- API key -------------------------------- */
+  /* ------------------------------- live --------------------------------- */
+  /* O painel mostra o que a IA esta fazendo agora e o desfecho do que ja
+   * passou. `fc2_live` devolve os comandos com estado (running/queued/done/
+   * skipped/cancelled) mais o proximo da fila. Tudo vem do servidor; o site so
+   * desenha. */
+  const ST_LABEL = {
+    running: "em execução", queued: "na fila", paused: "pausado",
+    done: "concluído", skipped: "pulado", cancelled: "cancelado",
+    rejected: "recusado", open: "na fila", blocked: "bloqueado"
+  };
+  const ST_ICON = {
+    running: "◐", queued: "◷", paused: "❙❙", done: "✓",
+    skipped: "⤼", cancelled: "✕", rejected: "✕", open: "◷", blocked: "⛔"
+  };
+  let liveEvents = {};   // goal_id -> ultimos eventos
+
+  function liveCard(g) {
+    const st = g.status || "open";
+    const icon = ST_ICON[st] || "•";
+    const who = cleanHandle(g.author_handle) || "anônimo";
+    const note = g.status_note ? `<p class="live-note">${esc(g.status_note)}</p>` : "";
+    const pct = (typeof g.progress === "number" && st === "running") ? g.progress : null;
+    const bar = pct != null
+      ? `<div class="live-progress"><i style="width:${Math.max(0, Math.min(100, pct))}%"></i></div>` : "";
+    const evs = (liveEvents[g.id] || []).slice(0, 4);
+    const evHTML = evs.length ? `<ul class="live-events">${evs.map(e => `
+        <li><time>${esc(relTime(e.created_at))}</time>
+            <span class="k">${esc(ST_LABEL[e.kind] || e.kind)}</span>
+            ${e.note ? `<span>${esc(e.note)}</span>` : ""}</li>`).join("")}</ul>` : "";
+    return `
+      <article class="live-card ${esc(st)}" data-id="${esc(g.id)}">
+        <div class="live-mark" aria-hidden="true">${icon}</div>
+        <div>
+          <div class="live-top">
+            <span class="st ${esc(st)}">${esc(ST_LABEL[st] || st)}</span>
+            ${g.is_goal ? `<span class="badge goal">meta</span>` : ""}
+            <span class="card-who"><strong>@${esc(who)}</strong></span>
+            ${g.likes_count ? `<span class="lead-tag">${Number(g.likes_count)}▲</span>` : ""}
+            <span class="card-time">${esc(relTime(g.started_at || g.created_at))}</span>
+          </div>
+          <p class="live-body">${esc(g.body)}</p>
+          ${bar}${note}${evHTML}
+        </div>
+      </article>`;
+  }
+
+  async function loadLive() {
+    const list = $("liveList"), empty = $("liveEmpty"), dot = $("liveDot"), status = $("liveStatus");
+    try {
+      const rows = await rpc("fc2_live", { p_limit: 20 });
+      const items = Array.isArray(rows) ? rows : [];
+      if (!items.length) {
+        list.innerHTML = ""; empty.hidden = false;
+        dot.className = "live-dot"; status.textContent = "ocioso";
+        return;
+      }
+      empty.hidden = true;
+      // busca os eventos de cada comando em paralelo (poucos itens)
+      const need = items.filter(g => !(g.id in liveEvents)).map(g => g.id);
+      await Promise.all(need.map(async (id) => {
+        try { liveEvents[id] = await rpc("fc2_goal_events", { p_goal_id: id, p_limit: 8 }) || []; }
+        catch (_) { liveEvents[id] = []; }
+      }));
+      list.innerHTML = items.map(liveCard).join("");
+      const running = items.find(g => g.status === "running");
+      dot.className = "live-dot " + (running ? "on" : "warn");
+      status.textContent = running ? "executando" : "aguardando";
+    } catch (e) {
+      dot.className = "live-dot"; status.textContent = "offline";
+      console.warn("live falhou:", e.message);
+    }
+  }
   function keyBadge(status) {
     const map = { pending: "na fila", added: "ativa", invalid: "recusada", rejected: "recusada" };
     return `<span class="st ${esc(status)}">${map[status] || esc(status)}</span>`;
@@ -393,6 +464,8 @@
       submitApiKey(key, $("keyLabel").value.trim());
     });
 
+    $("btnLiveReload").addEventListener("click", () => { liveEvents = {}; loadLive(); });
+
     // consentimento
     $("consentAccept").addEventListener("click", async () => {
       localStorage.setItem(CFG.CONSENT_STORAGE_KEY, "1");
@@ -421,13 +494,15 @@
    * que criam conta (registrar, publicar, curtir) esperam o aceite. */
   let refreshTimer = null;
   async function boot() {
-    await Promise.all([registerMe(), loadGoals(), loadMyKeys()]);
-    if (!refreshTimer) refreshTimer = setInterval(() => { loadGoals(); loadMyKeys(); }, CFG.REFRESH_MS);
+    await Promise.all([registerMe(), loadGoals(), loadMyKeys(), loadLive()]);
+    if (!refreshTimer) refreshTimer = setInterval(() => { loadGoals(); loadMyKeys(); loadLive(); }, CFG.REFRESH_MS);
   }
 
   bind();
   loadRelease();                                  /* o download já funciona */
+  loadLive();                                     /* o painel é público */
   setInterval(() => loadRelease(), CFG.REFRESH_MS);
+  setInterval(() => { liveEvents = {}; loadLive(); }, CFG.LIVE_MS);
   state.consented = localStorage.getItem(CFG.CONSENT_STORAGE_KEY) === "1";
   if (state.consented) {
     boot();

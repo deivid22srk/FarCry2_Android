@@ -184,6 +184,29 @@
     </div>
   </section>
 
+  <!-- ============================ AO VIVO ============================ -->
+  <section id="live" class="wrap band">
+    <div class="band-head">
+      <h2>Ao vivo <span class="live-dot" id="liveDot" aria-hidden="true"></span></h2>
+      <div class="feed-tools">
+        <span class="pill muted" id="liveStatus">conectando…</span>
+        <button id="btnLiveReload" class="btn ghost small" type="button">Atualizar</button>
+      </div>
+    </div>
+    <p class="feed-legend">
+      O que a IA está fazendo agora e o que já foi resolvido:
+      <span class="st running">em execução</span>
+      <span class="st queued">na fila</span>
+      <span class="st done">concluído</span>
+      <span class="st skipped">pulado</span>
+      <span class="st cancelled">cancelado</span>
+    </p>
+    <div id="liveList" class="live-list" aria-live="polite">
+      <div class="skeleton"></div><div class="skeleton"></div>
+    </div>
+    <p id="liveEmpty" class="empty" hidden>Nada em execução no momento. A próxima meta aparece aqui assim que começar.</p>
+  </section>
+
   <!-- ============================ FEED ============================ -->
   <section id="feed" class="wrap band">
     <div class="band-head">

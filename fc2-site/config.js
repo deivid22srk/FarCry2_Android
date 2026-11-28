@@ -21,5 +21,7 @@ window.FC2_CONFIG = {
   CONSENT_STORAGE_KEY: "fc2_consent_v1",
   PROFILE_CACHE_KEY: "fc2_profile_v1",
 
-  REFRESH_MS: 45000
+  REFRESH_MS: 45000,
+  /* o painel ao vivo atualiza bem mais rapido que o resto */
+  LIVE_MS: 8000
 };
