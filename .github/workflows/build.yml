@@ -36,7 +36,10 @@ jobs:
     # parallel compiles, plus DXVK/SDL. Keep a wide margin.
     timeout-minutes: 350
     permissions:
-      contents: read
+      # write: the fixed "apk-latest" release in THIS (public) repository has its
+      # asset replaced on every build, so the site can always link a stable
+      # download URL. See "Publish APK to the apk-latest release" below.
+      contents: write
     steps:
       - uses: actions/checkout@v4
 
@@ -107,6 +110,68 @@ jobs:
           cp android/app/build/outputs/apk/debug/app-debug.apk out/FarCry2.apk
           ls -l out
           sha256sum out/FarCry2.apk | tee out/FarCry2.apk.sha256
+
+      # The site always links the newest APK. GitHub releases are immutable per
+      # tag, so "newest" is kept in ONE fixed release ("apk-latest") whose asset
+      # is deleted and re-uploaded every build. It must live in the PUBLIC repo
+      # (this one): an asset of a private release requires a login to download,
+      # and the site's visitors have none.
+      - name: Publish APK to the apk-latest release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          tag="apk-latest"
+          sha="$(cut -d' ' -f1 out/FarCry2.apk.sha256)"
+          ver="run-${GITHUB_RUN_NUMBER}-$(date -u +%Y%m%d-%H%M%S)"
+          # asset names must be unique per release: drop the old one first
+          gh release delete-asset "$tag" FarCry2.apk --repo "$REPO" --yes 2>/dev/null || true
+          gh release delete-asset "$tag" FarCry2.apk.sha256 --repo "$REPO" --yes 2>/dev/null || true
+          notes="Build ${GITHUB_RUN_NUMBER} · ${ver}
+          sha256: ${sha}
+          Install on arm64 Android 9+. Point the launcher at your own copy of Far Cry 2."
+          if gh release view "$tag" --repo "$REPO" >/dev/null 2>&1; then
+            gh release edit "$tag" --repo "$REPO" --title "Far Cry 2 (APK mais recente)" --notes "$notes" --latest
+          else
+            gh release create "$tag" --repo "$REPO" \
+              --title "Far Cry 2 (APK mais recente)" --notes "$notes" --latest
+          fi
+          gh release upload "$tag" out/FarCry2.apk out/FarCry2.apk.sha256 --repo "$REPO" --clobber
+          echo "LATEST_TAG=$tag" >> "$GITHUB_ENV"
+          echo "APK_SHA=$sha"     >> "$GITHUB_ENV"
+          echo "APK_VER=$ver"     >> "$GITHUB_ENV"
+          echo "APK_URL=https://github.com/$REPO/releases/download/$tag/FarCry2.apk" >> "$GITHUB_ENV"
+
+      # Record the URL in Supabase so the site reads it with the public anon key
+      # (no GitHub rate limit, no token on the client). The APK itself stays on
+      # GitHub; Supabase only holds this one row.
+      - name: Register the latest APK URL in Supabase
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if [ -z "${SUPABASE_URL:-}" ] || [ -z "${SUPABASE_SERVICE_KEY:-}" ]; then
+            echo "Supabase secrets absent; skipping the release registration"
+            exit 0
+          fi
+          size=$(stat -c %s out/FarCry2.apk)
+          body=$(cat <<JSON
+          [{"run_number":${GITHUB_RUN_NUMBER},"version":"${APK_VER}","apk_path":"apk/FarCry2.apk","apk_size":${size},"sha256":"${APK_SHA}","github_url":"${APK_URL}","is_current":true}]
+          JSON
+          )
+          # clear the previous current row, then insert the new one
+          curl -fsS -X PATCH "$SUPABASE_URL/rest/v1/fc2_releases?is_current=eq.true" \
+            -H "apikey: $SUPABASE_SERVICE_KEY" -H "Authorization: Bearer $SUPABASE_SERVICE_KEY" \
+            -H "Content-Type: application/json" -H "Prefer: return=minimal" \
+            -d '{"is_current":false}' >/dev/null || true
+          curl -fsS -X POST "$SUPABASE_URL/rest/v1/fc2_releases" \
+            -H "apikey: $SUPABASE_SERVICE_KEY" -H "Authorization: Bearer $SUPABASE_SERVICE_KEY" \
+            -H "Content-Type: application/json" -H "Prefer: return=minimal" \
+            -d "$body"
+          echo "registered ${APK_URL} in Supabase"
 
       # Full build: the APK is published to the private repository, never here.
       - name: Publish APK to the private repository
