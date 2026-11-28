@@ -42,14 +42,38 @@ as funções `security definer` são executáveis. A chave no site é a
 | objeto | papel |
 |---|---|
 | `fc2_profiles` | conta: `ip` (único), `handle`, `avatar_url`, `consented_at` |
-| `fc2_goals` | comandos: `body`, `is_goal`, `blocked`, `status` |
+| `fc2_goals` | comandos: `body`, `is_goal`, `blocked`, `status`, `status_note`, `progress`, `started_at`, `finished_at` |
 | `fc2_likes` | curtidas (PK `goal_id` + `voter_id`) |
+| `fc2_goal_events` | histórico do que aconteceu com cada comando |
+| `fc2_config` | segredo do runner (`runner_token`) |
+| `fc2_api_keys` | chaves do Token Harbor enviadas (validadas e adicionadas ao 9router) |
 | `fc2_me()` | registra/retorna o perfil do IP |
 | `fc2_update_profile(handle, avatar)` | grava `@usuario` e capa |
 | `fc2_post_goal(body)` | publica (marca `goal` e `blocked`) |
 | `fc2_toggle_like(goal_id)` | curte/descurte |
 | `fc2_list_goals()` | lista ordenada por curtidas + `liked`/`mine` |
 | `fc2_delete_goal(goal_id)` | apaga a própria mensagem |
+| `fc2_live(limit)` | o que mostrar no painel "Ao vivo" (com estado + próximo da fila) |
+| `fc2_goal_events(goal_id, limit)` | a linha do tempo de um comando |
+| `fc2_set_status(token, goal_id, status, note, progress)` | o agente muda o estado |
+| `fc2_log_event(token, goal_id, kind, note)` | o agente anota um passo |
+| `fc2_submit_api_key(key, label)` | o usuário envia uma chave do Token Harbor |
+| `fc2_my_api_keys()` | o usuário vê o estado das suas chaves (mascaradas) |
+
+### Estados de um comando
+
+`open` → `queued` → `running` → `done` (ou `skipped` / `cancelled`). O painel
+"Ao vivo" do site mostra o `running` com barra de progresso e o desfecho dos
+que já passaram, atualizando a cada 8s.
+
+### Doação de API key (Token Harbor)
+
+O site tem um campo onde o usuário cola uma API key do
+[Token Harbor](https://tokenharbor.ai/). **Só funciona com o e-mail verificado.**
+O site grava como `pending`; o `tools/apply_api_keys.py` valida contra o Token
+Harbor e adiciona no 9router (provider "Token Harbor"), marcando `added` ou
+`invalid`. A senha do dashboard do 9router fica em
+`~/.config/fc2-9router.env` (mode 600), **nunca** no site nem no repositório.
 
 ### O APK é um link fixo
 
@@ -65,21 +89,28 @@ para mostrar tamanho e data; o download funciona mesmo sem ela.
 
 ## A IA (o agente)
 
-O agente lê o ranking com `tools/goal.py`:
+O agente lê o ranking e marca o andamento com `tools/goal.py`:
 
 ```sh
 export FC2_SUPABASE_URL="https://hmxnfddozeoovrajjvvd.supabase.co"
 export FC2_SUPABASE_ANON_KEY="<publishable>"      # ver config.js
+export FC2_RUNNER_TOKEN="<token>"                 # em ~/.config/fc2-9router.env
 
 python3 tools/goal.py          # a próxima meta (mais curtida, não bloqueada)
 python3 tools/goal.py --all    # ranking completo
 python3 tools/goal.py --check  # rc=0 se há meta; rc=10 se nada pendente
-python3 tools/goal.py --json   # saída crua
+
+# marcar o andamento (isto é o que o painel "Ao vivo" mostra):
+python3 tools/goal.py --start <id> --note "começando"
+python3 tools/goal.py --progress <id> 50 --note "metade"
+python3 tools/goal.py --done <id> --note "feito no commit abc1234"
+python3 tools/goal.py --skip <id> --note "inviável: ..."
+python3 tools/goal.py --cancel <id> --note "pedido destrutivo"
 ```
 
 Fluxo do agente: se **nada pendente**, espera; quando houver meta com curtidas,
-executa (se não for destrutiva) e marca o item como feito/`rejected` conforme o
-caso.
+marca `--start`, trabalha, e fecha com `--done` / `--skip` / `--cancel`. O token
+do runner fica em `~/.config/fc2-9router.env` — sem ele ninguém muda estado.
 
 ## Recompilar o site (Netlify)
 
