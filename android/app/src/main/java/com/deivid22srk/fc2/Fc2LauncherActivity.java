@@ -850,10 +850,10 @@ public class Fc2LauncherActivity extends Activity {
         }
     }
 
-    /* The reference port ships a HUD icon pack at assets/icons; this port has
-     * none, so the overlay falls back to plain discs. The copy-out stays for
-     * anyone who adds one: the runtime opens it with plain file calls from
-     * <game>/port/icons, which the APK is not. */
+    /* The HUD icon pack ships at assets/icons (the Far Cry 2 touch layer's
+     * buttons: hud_<action>_off/on.png). The runtime opens it with plain file
+     * calls from <game>/port/icons, so the pack is copied out on every launch
+     * and stays fresh. */
     private void installIcons(File game) {
         File dst = new File(game, "port/icons");
         dst.mkdirs();
