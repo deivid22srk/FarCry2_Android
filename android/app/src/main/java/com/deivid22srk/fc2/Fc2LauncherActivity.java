@@ -84,6 +84,12 @@ public class Fc2LauncherActivity extends Activity {
     private static final int LIME = 0xFFDFFF3B;
     private static final int GREEN = 0xFF57D98A, AMBER = 0xFFFFB86B;
 
+    /* Readiness tone used all over the home screen: ready (green), attention
+     * (amber), blocked (red), idle (dim). Kept next to the palette so a card,
+     * a dot and a chip always agree on what "ready" looks like. */
+    private static final int TONE_READY = 0xFF4FD08A, TONE_WARN = 0xFFFFB86B,
+                             TONE_BAD = 0xFFF06A5A, TONE_IDLE = 0xFF6C7486;
+
     private SharedPreferences prefs;
     private TextView folderText, folderStatus, buildStatus, statusLine;
     private View playButton;
@@ -95,6 +101,12 @@ public class Fc2LauncherActivity extends Activity {
     private FrameLayout homeScreen, settingsScreen;
     private final Map<String, CompoundButton> toggles = new LinkedHashMap<>();
     private final TextView[] logChips = new TextView[3];
+    /* home status strip: {value, dot} per tile */
+    private final Object[] chipTouch = new Object[2];
+    private final Object[] chipRender = new Object[2];
+    private final Object[] chipDriver = new Object[2];
+    private View stateDot;
+    private TextView stateLabel;
     private int logLevel = 1;
     private boolean pendingPick, pendingPlay;  /* continue once the storage prompt is answered */
     private boolean sawUnreadable;             /* last checkFolder() hit a permission wall */
@@ -194,8 +206,9 @@ public class Fc2LauncherActivity extends Activity {
             t.setBackground(press(gradient(0xFFF5A03A, RED_DK, 100)));
             t.setElevation(dp(8));
             t.setTextSize(17);
+            t.setTextColor(0xFF1A0F03);
         } else {
-            t.setBackground(press(shape(0x0DFFFFFF, 100, 0x33FFFFFF, 1.2f)));
+            t.setBackground(press(shape(0x12FFFFFF, 100, 0x40FFFFFF, 1.2f)));
         }
         return t;
     }
@@ -203,19 +216,30 @@ public class Fc2LauncherActivity extends Activity {
     private LinearLayout card() {
         LinearLayout c = new LinearLayout(this);
         c.setOrientation(LinearLayout.VERTICAL);
-        c.setBackground(shape(CARD, 20, CARD_LINE, 1f));
-        int p = dp(18);
-        c.setPadding(p, dp(16), p, dp(16));
+        c.setBackground(shape(CARD, 22, CARD_LINE, 1f));
+        c.setElevation(dp(3));
+        int p = dp(19);
+        c.setPadding(p, dp(17), p, dp(17));
         return c;
     }
 
     private void sectionTitle(LinearLayout parent, String s) {
-        TextView t = tv(s, 10, DIM, medium);
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        View bar = new View(this);
+        bar.setBackground(shape(RED, 10, 0, 0f));
+        row.addView(bar, new LinearLayout.LayoutParams(dp(3), dp(11)));
+        TextView t = tv(s, 10, MUTED, medium);
         t.setLetterSpacing(0.22f);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.bottomMargin = dp(10);
-        parent.addView(t, lp);
+        lp.leftMargin = dp(8);
+        row.addView(t, lp);
+        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        rlp.bottomMargin = dp(12);
+        parent.addView(row, rlp);
     }
 
     private void divider(LinearLayout parent) {
@@ -273,8 +297,6 @@ public class Fc2LauncherActivity extends Activity {
         FrameLayout root = new FrameLayout(this);
         root.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
                 new int[]{BG_TOP, BG_BOT}));
-        glow(root, RED, 520, 520, Gravity.TOP | Gravity.END, -140, -180);
-        glow(root, 0xFF2C6BD8, 460, 460, Gravity.BOTTOM | Gravity.START, -160, 120);
 
         homeScreen = new FrameLayout(this);
         homeScreen.addView(buildHome());
@@ -320,67 +342,125 @@ public class Fc2LauncherActivity extends Activity {
     }
 
     private View buildHome() {
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setPadding(dp(30), dp(22), dp(30), dp(86));   /* room for the credit chip */
+
+        /* ---- masthead: mark + title + state, the first thing anyone reads --- */
+        LinearLayout headRow = new LinearLayout(this);
+        headRow.setOrientation(LinearLayout.HORIZONTAL);
+        headRow.setGravity(Gravity.CENTER_VERTICAL);
+
+        /* the game's own screenshot as a rounded tile; falls back to the "FC"
+         * mark if the asset is missing */
+        ImageView mark = new ImageView(this);
+        Bitmap art = artThumb(dp(54), dp(54));
+        if (art != null) {
+            mark.setImageBitmap(art);
+            mark.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            mark.setBackground(shape(0xFF161A22, 14, 0x33FFFFFF, 1f));
+            headRow.addView(mark, new LinearLayout.LayoutParams(dp(54), dp(54)));
+        } else {
+            TextView fc = tv("FC", 20, 0xFF0B0E16, black);
+            fc.setGravity(Gravity.CENTER);
+            fc.setBackground(gradient(0xFFF5A03A, RED_DK, 14));
+            headRow.addView(fc, new LinearLayout.LayoutParams(dp(54), dp(54)));
+        }
+
+        LinearLayout headCol = new LinearLayout(this);
+        headCol.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams hclp = new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        hclp.leftMargin = dp(14);
+
+        TextView kicker = tv("PC 2008 · DUNIA ENGINE · ARM64 NATIVO", 9, RED, medium);
+        kicker.setLetterSpacing(0.22f);
+        headCol.addView(kicker);
+
+        TextView title = tv("FAR CRY 2", 27, TEXT, black);
+        title.setLetterSpacing(0.04f);
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        tlp.topMargin = dp(3);
+        headCol.addView(title, tlp);
+
+        headRow.addView(headCol, hclp);
+
+        /* the readiness dot lives in the header, so the state is visible without
+         * reading the cards */
+        LinearLayout stateChip = new LinearLayout(this);
+        stateChip.setOrientation(LinearLayout.HORIZONTAL);
+        stateChip.setGravity(Gravity.CENTER_VERTICAL);
+        stateChip.setPadding(dp(11), dp(7), dp(13), dp(7));
+        stateChip.setBackground(shape(0x14FFFFFF, 100, 0x1FFFFFFF, 1f));
+        stateDot = new View(this);
+        stateDot.setBackground(shape(TONE_IDLE, 100, 0, 0f));
+        stateChip.addView(stateDot, new LinearLayout.LayoutParams(dp(9), dp(9)));
+        stateLabel = tv("VERIFICANDO", 9, MUTED, medium);
+        stateLabel.setLetterSpacing(0.14f);
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        slp.leftMargin = dp(8);
+        stateChip.addView(stateLabel, slp);
+        headRow.addView(stateChip);
+
+        root.addView(headRow);
+
+        TextView sub = tv("Recompilação estática x86→ARM64 — o executável original rodando nativo, sem emulador.",
+                11, MUTED, regular);
+        sub.setLineSpacing(dp(2), 1f);
+        LinearLayout.LayoutParams subl = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        subl.topMargin = dp(12);
+        root.addView(sub, subl);
+
+        /* ---- the two cards side by side ------------------------------------- */
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(dp(30), dp(20), dp(30), dp(84));   /* room for the credit chip */
-
-        /* left: identity + actions */
-        LinearLayout left = new LinearLayout(this);
-        left.setOrientation(LinearLayout.VERTICAL);
-
-        TextView kicker = tv("PC 2008 · DUNIA ENGINE · ANDROID", 10, RED, medium);
-        kicker.setLetterSpacing(0.24f);
-        left.addView(kicker);
-
-        TextView t1 = tv("FAR", 34, TEXT, black);
-        t1.setLetterSpacing(0.02f);
-        LinearLayout.LayoutParams l1 = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
+        LinearLayout.LayoutParams rowlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
-        l1.topMargin = dp(6);
-        left.addView(t1, l1);
+        rowlp.topMargin = dp(20);
+        root.addView(row, rowlp);
 
-        TextView t2 = tv("CRY 2", 34, RED, black);
-        t2.setLetterSpacing(0.02f);
-        left.addView(t2);
+        /* left: how to start playing */
+        LinearLayout left = card();
+        sectionTitle(left, "INICIAR");
 
-        TextView sub = tv("Recompilação estática x86→ARM64 — o executável original rodando nativo, sem emulador.", 11, MUTED, regular);
-        sub.setLineSpacing(dp(2), 1f);
-        LinearLayout.LayoutParams sl = new LinearLayout.LayoutParams(dp(330), ViewGroup.LayoutParams.WRAP_CONTENT);
-        sl.topMargin = dp(10);
-        left.addView(sub, sl);
+        TextView steps = tv("1  Escolha a pasta do jogo\n2  Ajuste os controles e o vídeo\n3  JOGAR",
+                12, MUTED, regular);
+        steps.setLineSpacing(dp(3), 1f);
+        left.addView(steps);
 
         LinearLayout actions = new LinearLayout(this);
         actions.setOrientation(LinearLayout.HORIZONTAL);
-        LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
+        LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
-        alp.topMargin = dp(22);
+        alp.topMargin = dp(18);
         left.addView(actions, alp);
 
         playButton = button("JOGAR", true);
         tap(playButton, this::play);
-        actions.addView(playButton, new LinearLayout.LayoutParams(dp(190), dp(56)));
+        actions.addView(playButton, new LinearLayout.LayoutParams(0, dp(58), 1f));
 
-        TextView cfg = button("CONFIGURAÇÕES", false);
+        TextView cfg = button("AJUSTES", false);
         tap(cfg, () -> showScreen(true));
-        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(dp(190), dp(56));
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(dp(128), dp(58));
         clp.leftMargin = dp(12);
         actions.addView(cfg, clp);
 
         statusLine = tv("", 11, MUTED, regular);
-        LinearLayout.LayoutParams stl = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
+        statusLine.setLineSpacing(dp(2), 1f);
+        LinearLayout.LayoutParams stl = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
-        stl.topMargin = dp(16);
+        stl.topMargin = dp(14);
         left.addView(statusLine, stl);
 
-        row.addView(left, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.25f));
+        LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.15f);
+        llp.rightMargin = dp(13);
+        row.addView(left, llp);
 
-        /* right: the install folder */
+        /* right: where the game lives */
         LinearLayout right = card();
-        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        rlp.leftMargin = dp(26);
-        row.addView(right, rlp);
-
         sectionTitle(right, "PASTA DO JOGO");
 
         folderText = tv("", 13, TEXT, medium);
@@ -390,9 +470,9 @@ public class Fc2LauncherActivity extends Activity {
         right.addView(folderText);
 
         folderStatus = tv("", 12, MUTED, medium);
-        LinearLayout.LayoutParams fsl = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
+        LinearLayout.LayoutParams fsl = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
-        fsl.topMargin = dp(8);
+        fsl.topMargin = dp(9);
         right.addView(folderStatus, fsl);
 
         buildStatus = tv("", 10, DIM, regular);
@@ -413,8 +493,64 @@ public class Fc2LauncherActivity extends Activity {
         plp.topMargin = dp(16);
         right.addView(pick, plp);
 
-        return row;
+        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        rlp.leftMargin = dp(13);
+        row.addView(right, rlp);
+
+        /* ---- status strip: the three things a player checks before playing -- */
+        LinearLayout strip = new LinearLayout(this);
+        strip.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams striplp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        striplp.topMargin = dp(16);
+        root.addView(strip, striplp);
+
+        stripCard(strip, "CONTROLES", chipTouch);
+        stripCard(strip, "RENDERER", chipRender);
+        stripCard(strip, "DRIVER", chipDriver);
+
+        return root;
     }
+
+    /* a compact status tile for the home strip: slot[0] = value, slot[1] = dot */
+    private void stripCard(LinearLayout parent, String label, Object[] slot) {
+        LinearLayout c = new LinearLayout(this);
+        c.setOrientation(LinearLayout.VERTICAL);
+        c.setBackground(shape(CARD, 16, CARD_LINE, 1f));
+        c.setPadding(dp(13), dp(11), dp(13), dp(12));
+
+        LinearLayout top = new LinearLayout(this);
+        top.setOrientation(LinearLayout.HORIZONTAL);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        View dot = new View(this);
+        dot.setBackground(shape(TONE_IDLE, 100, 0, 0f));
+        top.addView(dot, new LinearLayout.LayoutParams(dp(8), dp(8)));
+        TextView l = tv(label, 9, DIM, medium);
+        l.setLetterSpacing(0.18f);
+        LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        llp.leftMargin = dp(7);
+        top.addView(l, llp);
+        c.addView(top);
+
+        TextView v = tv("—", 14, TEXT, medium);
+        v.setMaxLines(1);
+        v.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        LinearLayout.LayoutParams vlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        vlp.topMargin = dp(6);
+        c.addView(v, vlp);
+
+        slot[0] = v;
+        slot[1] = dot;
+
+        LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        plp.rightMargin = dp(10);
+        parent.addView(c, plp);
+    }
+
+    /* the header mark uses the same warm gradient as the primary button */
 
     private View buildSettings() {
         LinearLayout col = new LinearLayout(this);
@@ -432,13 +568,25 @@ public class Fc2LauncherActivity extends Activity {
         tap(back, () -> showScreen(false));
         head.addView(back, new LinearLayout.LayoutParams(dp(44), dp(44)));
 
-        TextView title = tv("CONFIGURAÇÕES", 20, TEXT, black);
-        title.setLetterSpacing(0.10f);
-        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        tlp.leftMargin = dp(14);
-        head.addView(title, tlp);
+        LinearLayout headCol = new LinearLayout(this);
+        headCol.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams hclp = new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        hclp.leftMargin = dp(14);
 
-        TextView reset = tv("RESTAURAR PADRÕES", 10, MUTED, medium);
+        TextView kicker = tv("PORT · AJUSTES", 9, RED, medium);
+        kicker.setLetterSpacing(0.22f);
+        headCol.addView(kicker);
+
+        TextView title = tv("Ajustes", 22, TEXT, black);
+        title.setLetterSpacing(0.02f);
+        LinearLayout.LayoutParams tlp2 = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        tlp2.topMargin = dp(2);
+        headCol.addView(title, tlp2);
+        head.addView(headCol, hclp);
+
+        TextView reset = tv("RESTAURAR", 10, MUTED, medium);
         reset.setLetterSpacing(0.14f);
         reset.setPadding(dp(12), dp(10), dp(12), dp(10));
         reset.setBackground(press(shape(0x0AFFFFFF, 100, 0x1FFFFFFF, 1f)));
@@ -651,6 +799,31 @@ public class Fc2LauncherActivity extends Activity {
         }
     }
 
+    /* asset art cropped square, for the header tile */
+    private Bitmap artThumb(int w, int h) {
+        try (InputStream in = getAssets().open("banner.jpg")) {
+            Bitmap src = BitmapFactory.decodeStream(in);
+            if (src == null) return null;
+            return cropCenter(src, w, h);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /* center-crop `src` to the requested box (COVER), so a landscape banner
+     * fills a square tile without stretching */
+    private Bitmap cropCenter(Bitmap src, int w, int h) {
+        int sw = src.getWidth(), sh = src.getHeight();
+        if (sw <= 0 || sh <= 0 || w <= 0 || h <= 0) return src;
+        float scale = Math.max((float) w / sw, (float) h / sh);
+        int cw = Math.round(sw * scale), ch = Math.round(sh * scale);
+        Bitmap scaled = Bitmap.createScaledBitmap(src, cw, ch, true);
+        int x = Math.max(0, (cw - w) / 2), y = Math.max(0, (ch - h) / 2);
+        if (x + w > cw) w = cw - x;
+        if (y + h > ch) h = ch - y;
+        return Bitmap.createBitmap(scaled, x, y, w, h);
+    }
+
     /* the channel art ships in the APK and is cut into a circle here, so the
      * launcher never needs a network request or a storage permission */
     private Bitmap avatar(int size) {
@@ -808,6 +981,44 @@ public class Fc2LauncherActivity extends Activity {
             statusLine.setText(ready ? "Tudo certo. Toque em JOGAR." : "Selecione a pasta do jogo para liberar o JOGAR.");
             statusLine.setTextColor(ready ? GREEN : MUTED);
         }
+        setState(ready ? TONE_READY : TONE_WARN,
+                ready ? "PRONTO" : (path == null ? "SEM PASTA" : "INCOMPLETO"));
+        stripPut(chipTouch, onKey("touch") ? "TOQUE ATIVO" : "TOQUE OFF",
+                 onKey("touch") ? TONE_READY : TONE_IDLE);
+        stripPut(chipRender, renderSummary(), TONE_READY);
+    }
+
+    /* The readiness chip in the header: dot colour + short label. */
+    private void setState(int color, String label) {
+        if (stateDot != null) stateDot.setBackground(shape(color, 100, 0, 0f));
+        if (stateLabel != null) {
+            stateLabel.setText(label);
+            stateLabel.setTextColor(color);
+        }
+    }
+
+    /* Put a value + dot colour into one of the home strip tiles. */
+    private void stripPut(Object[] slot, String value, int color) {
+        if (slot == null || slot.length < 2) return;
+        if (slot[0] instanceof TextView) {
+            TextView v = (TextView) slot[0];
+            v.setText(value);
+            v.setTextColor(color == TONE_IDLE ? MUTED : TEXT);
+        }
+        if (slot[1] instanceof View) {
+            ((View) slot[1]).setBackground(shape(color, 100, 0, 0f));
+        }
+    }
+
+    /* "DXVK" / "Vulkan pré-compilado", from the same prefs the runtime reads. */
+    private String renderSummary() {
+        String mode = prefs.getString("render_mode", "dxvk");
+        return "aot".equals(mode) ? "VULKAN (AOT)" : "DXVK";
+    }
+
+    private boolean onKey(String key) {
+        CompoundButton b = toggles.get(key);
+        return b != null ? b.isChecked() : prefs.getBoolean(key, true);
     }
 
     /* The recompiled code is tied to one executable (and one engine DLL). Say
@@ -959,13 +1170,17 @@ public class Fc2LauncherActivity extends Activity {
     private void refreshDriverStatus() {
         if (driverStatus == null) return;
         String s = lastDriverStatusLine();
+        String choice = driverChoice();
+        String nice = choice.equals("system") ? "SISTEMA" : "CUSTOM";
         if (s == null) {
             driverStatus.setText("");
+            stripPut(chipDriver, nice, TONE_IDLE);
             return;
         }
         boolean ok = s.startsWith("ACTIVE") || s.startsWith("system");
         driverStatus.setText("Última execução: " + s);
         driverStatus.setTextColor(ok ? GREEN : AMBER);
+        stripPut(chipDriver, ok ? nice : nice + " (fallback)", ok ? TONE_READY : TONE_WARN);
     }
 
     private String lastDriverStatusLine() {
