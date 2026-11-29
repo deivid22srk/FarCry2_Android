@@ -38,6 +38,8 @@ CONF_PATHS = [
 ]
 STATUS_OF = {"start": "running", "done": "done", "skip": "skipped", "cancel": "cancelled",
              "pause": "paused"}
+# estados finais: nao voltam para a fila
+DONE = {"done", "skipped", "cancelled", "rejected"}
 
 
 def load_conf():
@@ -168,7 +170,8 @@ def main():
         print("Nenhum comando da comunidade ainda.")
         return 0
 
-    runnable = [g for g in goals if not g.get("blocked")]
+    runnable = [g for g in goals if not g.get("blocked")
+                and (g.get("status") or "open") not in DONE]
 
     if "--check" in args:
         if runnable and (runnable[0].get("likes_count") or 0) > 0:
