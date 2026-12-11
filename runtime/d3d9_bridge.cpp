@@ -388,7 +388,6 @@ static void hold_aspect(void) {
 } // namespace usm_display
 #endif /* GAME_USM */
 
-extern "C" uint32_t g_render_height;
 static void pp_fix_size(D3DPRESENT_PARAMETERS *pp) {
     int ww = 0, wh = 0;
     platform_window_size(&ww, &wh);
@@ -396,19 +395,6 @@ static void pp_fix_size(D3DPRESENT_PARAMETERS *pp) {
     /* GetClientRect / GetCursorPos / the touch cursor all live in this space,
      * and the game's widget hit-test divides the cursor by it. */
     user32_set_screen(ww, wh);
-    if (g_render_height) {
-        uint32_t h = g_render_height > (uint32_t)wh ? (uint32_t)wh : g_render_height;
-        uint32_t w = h == (uint32_t)wh ? (uint32_t)ww
-                : (uint32_t)((uint64_t)h * (uint32_t)ww / (uint32_t)wh) & ~1u;
-        if (w < 2) w = 2;
-        LOG("launcher render target: %ux%u (window %dx%d)", w, h, ww, wh);
-        pp->BackBufferWidth = w;
-        pp->BackBufferHeight = h;
-#ifdef GAME_USM
-        usm_display::sync_size((int)w, (int)h);
-#endif
-        return;
-    }
     uint32_t bw = pp->BackBufferWidth, bh = pp->BackBufferHeight;
     if (!bw || !bh) return;
     if (is_supported_backbuffer(bw, bh, ww, wh)) return;

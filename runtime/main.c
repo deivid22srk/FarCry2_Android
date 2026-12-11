@@ -457,10 +457,9 @@ static void check_game_dir(void) {
 
 /* Launcher arguments: argv[1] is the game folder, argv[2] the optional
  * user-supplied Vulkan driver directory, argv[3] the APK native-library
- * directory for libadrenotools, and argv[4] the optional render height. */
+ * directory for libadrenotools. */
 char g_driver_dir[1024];
 char g_native_lib_dir[1024];
-uint32_t g_render_height;
 
 int main(int argc, char **argv) {
     install_crash_handler();
@@ -474,13 +473,6 @@ int main(int argc, char **argv) {
         char base[1024] = "";
         if (argc > 2) snprintf(g_driver_dir, sizeof g_driver_dir, "%s", argv[2]);
         if (argc > 3) snprintf(g_native_lib_dir, sizeof g_native_lib_dir, "%s", argv[3]);
-        if (argc > 4) {
-            char *end = NULL;
-            unsigned long h = strtoul(argv[4], &end, 10);
-            if (end != argv[4] && *end == '\0' &&
-                (h == 720 || h == 540 || h == 432 || h == 360))
-                g_render_height = (uint32_t)h;
-        }
         if (argc > 1) {
             snprintf(g_game_dir, sizeof g_game_dir, "%s", argv[1]);
             snprintf(base, sizeof base, "%s/port", argv[1]);
@@ -519,9 +511,6 @@ int main(int argc, char **argv) {
                 freopen("/dev/null", "w", stderr);
             }
         }
-        if (g_render_height)
-            LOG("launcher render height: %u px", g_render_height);
-
         argc = 1;  /* consumed */
     }
 #endif
@@ -574,6 +563,10 @@ int main(int argc, char **argv) {
     for (; g_dll_modules[ndll]; ndll++)
         dll_entries[ndll] = load_pe(g_dll_modules[ndll], g_dll_bases[ndll], g_dll_modules[ndll]);
     load_pe(GAME_EXE, 0, GAME_EXE);
+#if defined(GAME_FC2)
+    /* Install wrappers before the second pass binds Dunia.dll's Bink imports. */
+    { extern void binkdiag_install(void); binkdiag_install(); }
+#endif
     /* Second import pass. Imports are bound as each module is mapped, so an
      * import from a module that has not been mapped yet (Dunia.dll imports
      * binkw32.dll, which loads after it) bound to the abort stub and aborted
@@ -584,6 +577,9 @@ int main(int argc, char **argv) {
     bind_imports(g_exe_base);
     extern void touch_setup_guest(void);
     touch_setup_guest();
+#if defined(GAME_FC2)
+    { extern void fc2_touch_setup(void); fc2_touch_setup(); }
+#endif
     for (int i = 0; i < ndll; i++) {
         uint32_t args[3] = {g_dll_bases[i], 1, 0};
         if (dll_entries[i] && !rt_invoke(c, dll_entries[i], 3, args))

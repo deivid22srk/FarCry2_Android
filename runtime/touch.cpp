@@ -21,6 +21,10 @@
 
 extern "C" void input_set_virtual(uint16_t buttons, int16_t lx, int16_t ly, int16_t rx, int16_t ry,
                                   uint8_t lt, uint8_t rt);
+#ifdef GAME_FC2
+extern "C" void fc2_touch_handle_event(const SDL_Event *e);
+extern "C" void fc2_touch_draw(IDirect3DDevice9 *d);
+#endif
 
 namespace {
 // Layout in units of screen height, anchored to a corner (ax, ay in {0,1}).
@@ -73,7 +77,10 @@ const uint32_t G_ASPECT = 0x94C070, G_ASPECT_MENU = 0xAD7294, ASPECT_FROM_RES = 
 bool available() {
     if (!g_decided) {
         g_decided = true;
-#ifdef __ANDROID__
+#ifdef GAME_FC2
+        // FC2 has a dedicated touch layer; the generic overlay targets other ports.
+        g_available = false;
+#elif defined(__ANDROID__)
         g_available = true;
 #else
         const char *e = getenv("LB_TOUCH");
@@ -244,6 +251,10 @@ void update() {
 } // namespace
 
 extern "C" void touch_handle_event(const SDL_Event *e) {
+#ifdef GAME_FC2
+    fc2_touch_handle_event(e);
+    return;
+#endif
     if (!enabled()) return;
     float x, y;
     SDL_FingerID id;
@@ -487,6 +498,10 @@ uint32_t dim(uint32_t color) {
 } // namespace
 
 void touch_draw(IDirect3DDevice9 *d) {
+#ifdef GAME_FC2
+    fc2_touch_draw(d);
+    return;
+#endif
     if (!enabled()) return;
     IDirect3DSurface9 *bb = nullptr, *old = nullptr;
     if (FAILED(d->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &bb))) return;
