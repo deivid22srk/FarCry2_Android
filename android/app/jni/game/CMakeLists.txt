@@ -3,9 +3,11 @@
 # around 20-30 s on a runner while staying close to -O2 for this straight-line
 # code (the runtime itself is built at -O2).
 get_filename_component(PORT ${CMAKE_CURRENT_SOURCE_DIR}/../../../.. ABSOLUTE)
-file(GLOB GEN_SRC ${PORT}/gen/*.c)
-file(GLOB RT_SRC ${PORT}/runtime/*.c)
-file(GLOB RT_CXX ${PORT}/runtime/*.cpp)
+# Re-run CMake when generated code or runtime modules appear. In particular,
+# an existing Android .cxx build must pick up newly added touch/Bink sources.
+file(GLOB GEN_SRC CONFIGURE_DEPENDS ${PORT}/gen/*.c)
+file(GLOB RT_SRC CONFIGURE_DEPENDS ${PORT}/runtime/*.c)
+file(GLOB RT_CXX CONFIGURE_DEPENDS ${PORT}/runtime/*.cpp)
 
 add_library(lbgen OBJECT ${GEN_SRC})
 set_property(TARGET lbgen PROPERTY JOB_POOL_COMPILE gen)
