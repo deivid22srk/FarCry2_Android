@@ -780,14 +780,27 @@ public class Fc2LauncherActivity extends Activity {
 
     private void addDiagnosticFile(String name, File file) {
         if (!file.isFile()) return;
-        try (InputStream in = new FileInputStream(file); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
-            byte[] buffer = new byte[8192];
-            int total = 0, n;
+        try (RandomAccessFile in = new RandomAccessFile(file, "r");
+             ByteArrayOutputStream out = new ByteArrayOutputStream()) {
             final int limit = 2 * 1024 * 1024;
-            while ((n = in.read(buffer)) != -1 && total < limit) {
-                int count = Math.min(n, limit - total);
-                out.write(buffer, 0, count);
-                total += count;
+            long length = in.length();
+            if (length <= limit) {
+                byte[] buffer = new byte[8192];
+                int n;
+                while ((n = in.read(buffer)) != -1) out.write(buffer, 0, n);
+            } else {
+                byte[] marker = ("\n\n[Middle of oversized diagnostic omitted; beginning and latest tail follow]\n\n")
+                        .getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                int headBytes = (limit - marker.length) / 2;
+                int tailBytes = limit - marker.length - headBytes;
+                byte[] head = new byte[headBytes];
+                byte[] tail = new byte[tailBytes];
+                in.readFully(head);
+                in.seek(length - tailBytes);
+                in.readFully(tail);
+                out.write(head);
+                out.write(marker);
+                out.write(tail);
             }
             diagnosticFiles.put(name, out.toByteArray());
         } catch (IOException e) {
