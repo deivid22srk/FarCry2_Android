@@ -5,6 +5,7 @@
 #include "dxvk_pipemanager.h"
 #include "dxvk_spec_const.h"
 #include "dxvk_state_cache.h"
+#include <atomic>
 
 namespace dxvk {
 
@@ -384,6 +385,17 @@ namespace dxvk {
     info.sType                    = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
     info.pNext                    = nullptr;
     info.flags                    = 0;
+#if defined(__ANDROID__)
+    // Some Android Mali drivers crash in their shader compiler while creating
+    // optimized graphics pipelines. This is a narrow diagnostic workaround:
+    // preserve Vulkan semantics, but ask the driver to skip pipeline optimization.
+    if (m_pipeMgr->m_device->adapter()->deviceProperties().vendorID == 0x13b5) {
+      info.flags |= VK_PIPELINE_CREATE_DISABLE_OPTIMIZATION_BIT;
+      static std::atomic<bool> logged = { false };
+      if (!logged.exchange(true))
+        Logger::warn("Mali: disabling graphics pipeline optimization as a compiler-crash workaround");
+    }
+#endif
     info.stageCount               = stages.size();
     info.pStages                  = stages.data();
     info.pVertexInputState        = &viInfo;
