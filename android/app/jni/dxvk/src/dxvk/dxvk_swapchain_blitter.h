@@ -83,6 +83,7 @@ namespace dxvk {
 
     Rc<DxvkImage>       m_resolveImage;
     Rc<DxvkImageView>   m_resolveView;
+    bool                m_transferBlitLogged = false;
 
     Rc<DxvkSampler>     m_samplerPresent;
     Rc<DxvkSampler>     m_samplerGamma;

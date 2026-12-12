@@ -1,4 +1,5 @@
 #include "dxvk_swapchain_blitter.h"
+#include "dxvk_util.h"
 
 #include <dxvk_present_frag.h>
 #include <dxvk_present_frag_blit.h>
@@ -42,6 +43,78 @@ namespace dxvk {
       srcRect.extent = {
         srcView->imageInfo().extent.width,
         srcView->imageInfo().extent.height };
+    }
+
+    // Avoid compiling the present graphics pipeline on mobile drivers when a
+    // plain Vulkan image blit can preserve the same linear-filtered output.
+    // Keep this limited to common 8-bit UNORM formats and advertised features.
+    const auto isPresentUnormFormat = [] (VkFormat format) {
+      return format == VK_FORMAT_R8G8B8A8_UNORM
+          || format == VK_FORMAT_B8G8R8A8_UNORM;
+    };
+
+    const auto rectFits = [] (VkRect2D rect, VkExtent3D extent) {
+      return rect.offset.x >= 0 && rect.offset.y >= 0
+          && uint64_t(rect.offset.x) + rect.extent.width  <= extent.width
+          && uint64_t(rect.offset.y) + rect.extent.height <= extent.height;
+    };
+
+    const auto& srcInfo = srcView->imageInfo();
+    const auto& dstInfo = dstView->imageInfo();
+    const VkComponentMapping blitMapping = util::resolveSrcComponentMapping(
+      dstView->info().swizzle, srcView->info().swizzle);
+
+    bool canTransferBlit = m_gammaRamp.empty()
+      && srcInfo.type == VK_IMAGE_TYPE_2D
+      && dstInfo.type == VK_IMAGE_TYPE_2D
+      && srcInfo.sampleCount == VK_SAMPLE_COUNT_1_BIT
+      && dstInfo.sampleCount == VK_SAMPLE_COUNT_1_BIT
+      && (srcInfo.usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT)
+      && (dstInfo.usage & VK_IMAGE_USAGE_TRANSFER_DST_BIT)
+      && srcView->info().aspect == VK_IMAGE_ASPECT_COLOR_BIT
+      && dstView->info().aspect == VK_IMAGE_ASPECT_COLOR_BIT
+      && util::isIdentityMapping(blitMapping)
+      && isPresentUnormFormat(srcInfo.format)
+      && isPresentUnormFormat(dstInfo.format)
+      && rectFits(srcRect, srcInfo.extent)
+      && rectFits(dstRect, dstInfo.extent);
+
+    if (canTransferBlit) {
+      const VkFormatFeatureFlags srcFeatures = m_device->adapter()
+        ->formatProperties(srcInfo.format).optimalTilingFeatures;
+      const VkFormatFeatureFlags dstFeatures = m_device->adapter()
+        ->formatProperties(dstInfo.format).optimalTilingFeatures;
+
+      canTransferBlit = (srcFeatures & (VK_FORMAT_FEATURE_BLIT_SRC_BIT
+                                      | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT))
+                                     == (VK_FORMAT_FEATURE_BLIT_SRC_BIT
+                                      | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT)
+                     && (dstFeatures & VK_FORMAT_FEATURE_BLIT_DST_BIT);
+    }
+
+    if (canTransferBlit) {
+      VkImageBlit blit = { };
+      blit.srcSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+      blit.srcOffsets[0] = { srcRect.offset.x, srcRect.offset.y, 0 };
+      blit.srcOffsets[1] = { srcRect.offset.x + int32_t(srcRect.extent.width),
+                             srcRect.offset.y + int32_t(srcRect.extent.height), 1 };
+      blit.dstSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+      blit.dstOffsets[0] = { dstRect.offset.x, dstRect.offset.y, 0 };
+      blit.dstOffsets[1] = { dstRect.offset.x + int32_t(dstRect.extent.width),
+                             dstRect.offset.y + int32_t(dstRect.extent.height), 1 };
+
+      ctx->blitImage(dstView->image(), dstView->info().swizzle,
+        srcView->image(), srcView->info().swizzle, blit, VK_FILTER_LINEAR);
+
+      if (!m_transferBlitLogged) {
+        Logger::info(str::format("Swapchain blitter: using supported Vulkan transfer blit (",
+          srcInfo.extent.width, "x", srcInfo.extent.height, " -> ",
+          dstInfo.extent.width, "x", dstInfo.extent.height, ")"));
+        m_transferBlitLogged = true;
+      }
+
+      this->destroyResolveImage();
+      return;
     }
 
     bool sameSize = dstRect.extent == srcRect.extent;
