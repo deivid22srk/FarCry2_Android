@@ -7,12 +7,6 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
-import android.graphics.Bitmap;
-import android.graphics.BitmapFactory;
-import android.graphics.Canvas;
-import android.graphics.Paint;
-import android.graphics.PorterDuff;
-import android.graphics.PorterDuffXfermode;
 import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
@@ -30,8 +24,8 @@ import android.view.ViewGroup;
 import android.view.Window;
 import android.widget.CompoundButton;
 import android.widget.FrameLayout;
-import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.Switch;
 import android.widget.TextView;
@@ -46,6 +40,7 @@ import java.io.OutputStreamWriter;
 import java.io.Writer;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.RandomAccessFile;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.security.MessageDigest;
@@ -80,21 +75,21 @@ public class Fc2LauncherActivity extends Activity {
     private static final long DUNIA_SIZE = 19412104L;
     private static final String DUNIA_SHA1 = "3905709d89d75b1e1928c94685e70b22b25843fa";
 
-    private static final String CHANNEL = "https://youtube.com/@hail-games1?si=MgrsWaIA8fw7UJQf";
-
-    /* Palette: near-black with a red core (the game's colour) and the channel's
-     * lime for the credit chip, so the two never fight. */
-    private static final int BG_TOP = 0xFF0B0E16, BG_BOT = 0xFF04050A;
-    private static final int CARD = 0xF0131620, CARD_LINE = 0x16FFFFFF;
-    private static final int TEXT = 0xFFF4F6FA, MUTED = 0xFF98A1B2, DIM = 0xFF6C7486;
-    private static final int RED = 0xFFF08A24, RED_DK = 0xFF9C4A0A;
-    private static final int LIME = 0xFFDFFF3B;
+    /* Charcoal, dust and burnt orange: a restrained Far Cry 2 palette. */
+    private static final int BG_TOP = 0xFF12130F, BG_BOT = 0xFF060706;
+    private static final int CARD = 0xF0161814, CARD_LINE = 0x39796F58;
+    private static final int TEXT = 0xFFF2EFE5, MUTED = 0xFFB4B09F, DIM = 0xFF827D6F;
+    private static final int RED = 0xFFF0A13A, RED_DK = 0xFFAA501B;
     private static final int GREEN = 0xFF57D98A, AMBER = 0xFFFFB86B;
 
     private SharedPreferences prefs;
     private TextView folderText, folderStatus, buildStatus, statusLine;
     private View playButton;
     private LinearLayout driverList;           /* the GPU-driver rows, rebuilt on demand */
+    private TextView driverStatus, panvkButton, importDriverButton;
+    private ProgressBar driverProgress;
+    private volatile boolean driverBusy;
+    private String driverOperationText;
     private FrameLayout homeScreen, settingsScreen;
     private final Map<String, CompoundButton> toggles = new LinkedHashMap<>();
     private final Map<String, byte[]> diagnosticFiles = new LinkedHashMap<>();
@@ -196,11 +191,11 @@ public class Fc2LauncherActivity extends Activity {
         t.setGravity(Gravity.CENTER);
         t.setLetterSpacing(0.06f);
         if (primary) {
-            t.setBackground(press(gradient(0xFFF5A03A, RED_DK, 100)));
+            t.setBackground(press(gradient(RED, RED_DK, 10)));
             t.setElevation(dp(8));
             t.setTextSize(17);
         } else {
-            t.setBackground(press(shape(0x0DFFFFFF, 100, 0x33FFFFFF, 1.2f)));
+            t.setBackground(press(shape(0x1AFFFFFF, 12, CARD_LINE, 1f)));
         }
         return t;
     }
@@ -208,15 +203,15 @@ public class Fc2LauncherActivity extends Activity {
     private LinearLayout card() {
         LinearLayout c = new LinearLayout(this);
         c.setOrientation(LinearLayout.VERTICAL);
-        c.setBackground(shape(CARD, 20, CARD_LINE, 1f));
-        int p = dp(18);
-        c.setPadding(p, dp(16), p, dp(16));
+        c.setBackground(shape(CARD, 14, CARD_LINE, 1f));
+        int p = dp(16);
+        c.setPadding(p, dp(14), p, dp(14));
         return c;
     }
 
     private void sectionTitle(LinearLayout parent, String s) {
-        TextView t = tv(s, 10, DIM, medium);
-        t.setLetterSpacing(0.22f);
+        TextView t = tv(s, 10, RED, medium);
+        t.setLetterSpacing(0.18f);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
         lp.bottomMargin = dp(10);
@@ -251,9 +246,9 @@ public class Fc2LauncherActivity extends Activity {
         Switch sw = new Switch(this);
         sw.setChecked(prefs.getBoolean(key, def));
         sw.setThumbTintList(new ColorStateList(new int[][]{
-                new int[]{android.R.attr.state_checked}, new int[]{}}, new int[]{LIME, 0xFFB6BDCB}));
+                new int[]{android.R.attr.state_checked}, new int[]{}}, new int[]{RED, 0xFFB6BDCB}));
         sw.setTrackTintList(new ColorStateList(new int[][]{
-                new int[]{android.R.attr.state_checked}, new int[]{}}, new int[]{0x66DFFF3B, 0x33FFFFFF}));
+                new int[]{android.R.attr.state_checked}, new int[]{}}, new int[]{0x66F0A13A, 0x33FFFFFF}));
         sw.setOnCheckedChangeListener((b, on) -> prefs.edit().putBoolean(key, on).apply());
         row.addView(sw, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -290,7 +285,7 @@ public class Fc2LauncherActivity extends Activity {
         settingsScreen.setVisibility(View.GONE);
         root.addView(settingsScreen, match());
 
-        View credit = credits();
+        View credit = brandFooter();
         FrameLayout.LayoutParams clp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM | Gravity.END);
         clp.setMargins(0, 0, dp(18), dp(14));
@@ -325,100 +320,101 @@ public class Fc2LauncherActivity extends Activity {
     }
 
     private View buildHome() {
-        LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(dp(30), dp(20), dp(30), dp(84));   /* room for the credit chip */
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
+        scroll.setVerticalScrollBarEnabled(false);
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setPadding(dp(24), dp(18), dp(24), dp(64));
 
-        /* left: identity + actions */
-        LinearLayout left = new LinearLayout(this);
-        left.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout hero = card();
+        hero.setBackground(gradient(0xFF25241D, 0xFF11120F, 14));
+        TextView kicker = tv("DUNIA ENGINE   /   ANDROID PORT", 10, RED, medium);
+        kicker.setLetterSpacing(0.17f);
+        hero.addView(kicker);
 
-        TextView kicker = tv("PC 2008 · DUNIA ENGINE · ANDROID", 10, RED, medium);
-        kicker.setLetterSpacing(0.24f);
-        left.addView(kicker);
-
-        TextView t1 = tv("FAR", 34, TEXT, black);
-        t1.setLetterSpacing(0.02f);
-        LinearLayout.LayoutParams l1 = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
+        TextView title = tv("FAR CRY 2", 42, TEXT, black);
+        title.setLetterSpacing(0.015f);
+        LinearLayout.LayoutParams titleLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
-        l1.topMargin = dp(6);
-        left.addView(t1, l1);
+        titleLp.topMargin = dp(5);
+        hero.addView(title, titleLp);
 
-        TextView t2 = tv("CRY 2", 34, RED, black);
-        t2.setLetterSpacing(0.02f);
-        left.addView(t2);
-
-        TextView sub = tv("Recompilação estática x86→ARM64 — o executável original rodando nativo, sem emulador.", 11, MUTED, regular);
+        TextView sub = tv("A África espera. Prepare o jogo e siga para a missão.", 13, MUTED, regular);
         sub.setLineSpacing(dp(2), 1f);
-        LinearLayout.LayoutParams sl = new LinearLayout.LayoutParams(dp(330), ViewGroup.LayoutParams.WRAP_CONTENT);
-        sl.topMargin = dp(10);
-        left.addView(sub, sl);
+        LinearLayout.LayoutParams subLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        subLp.topMargin = dp(4);
+        hero.addView(sub, subLp);
 
         LinearLayout actions = new LinearLayout(this);
         actions.setOrientation(LinearLayout.HORIZONTAL);
-        LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
+        LinearLayout.LayoutParams actionsLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
-        alp.topMargin = dp(22);
-        left.addView(actions, alp);
+        actionsLp.topMargin = dp(16);
+        hero.addView(actions, actionsLp);
 
         playButton = button("JOGAR", true);
         tap(playButton, this::play);
-        actions.addView(playButton, new LinearLayout.LayoutParams(dp(190), dp(56)));
+        LinearLayout.LayoutParams playLp = new LinearLayout.LayoutParams(0, dp(48), 1f);
+        playLp.rightMargin = dp(8);
+        actions.addView(playButton, playLp);
 
         TextView cfg = button("CONFIGURAÇÕES", false);
         tap(cfg, () -> showScreen(true));
-        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(dp(190), dp(56));
-        clp.leftMargin = dp(12);
-        actions.addView(cfg, clp);
+        actions.addView(cfg, new LinearLayout.LayoutParams(0, dp(48), 1f));
 
         statusLine = tv("", 11, MUTED, regular);
-        LinearLayout.LayoutParams stl = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
+        LinearLayout.LayoutParams statusLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
-        stl.topMargin = dp(16);
-        left.addView(statusLine, stl);
+        statusLp.topMargin = dp(12);
+        hero.addView(statusLine, statusLp);
+        content.addView(hero, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        row.addView(left, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.25f));
-
-        /* right: the install folder */
-        LinearLayout right = card();
-        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        rlp.leftMargin = dp(26);
-        row.addView(right, rlp);
-
-        sectionTitle(right, "PASTA DO JOGO");
+        LinearLayout install = card();
+        LinearLayout.LayoutParams installLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        installLp.topMargin = dp(12);
+        content.addView(install, installLp);
+        sectionTitle(install, "INSTALAÇÃO DO JOGO");
 
         folderText = tv("", 13, TEXT, medium);
         folderText.setMaxLines(2);
         folderText.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
         folderText.setLineSpacing(dp(2), 1f);
-        right.addView(folderText);
+        install.addView(folderText);
 
         folderStatus = tv("", 12, MUTED, medium);
         LinearLayout.LayoutParams fsl = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
         fsl.topMargin = dp(8);
-        right.addView(folderStatus, fsl);
+        install.addView(folderStatus, fsl);
 
         buildStatus = tv("", 10, DIM, regular);
         buildStatus.setLineSpacing(dp(2), 1f);
         LinearLayout.LayoutParams bsl = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
-        bsl.topMargin = dp(8);
-        right.addView(buildStatus, bsl);
+        bsl.topMargin = dp(6);
+        install.addView(buildStatus, bsl);
 
-        TextView pick = button("ESCOLHER PASTA", false);
+        TextView pick = button("ESCOLHER PASTA DO JOGO", false);
         tap(pick, () -> {
-            /* the game reads the folder with plain file calls: ask for file
-             * access first (only shown once), then pick */
             if (hasStorage()) openPicker();
             else { pendingPick = true; requestStorage(); }
         });
-        LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48));
-        plp.topMargin = dp(16);
-        right.addView(pick, plp);
+        LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(44));
+        plp.topMargin = dp(12);
+        install.addView(pick, plp);
 
-        return row;
+        TextView note = tv("Requer a instalação completa: bin/ e Data_Win32/.", 10, DIM, regular);
+        LinearLayout.LayoutParams noteLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        noteLp.topMargin = dp(7);
+        install.addView(note, noteLp);
+        scroll.addView(content, new ScrollView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        return scroll;
     }
 
     private View buildSettings() {
@@ -433,7 +429,7 @@ public class Fc2LauncherActivity extends Activity {
 
         TextView back = tv("‹", 26, TEXT, medium);
         back.setGravity(Gravity.CENTER);
-        back.setBackground(press(shape(0x0DFFFFFF, 100, 0x33FFFFFF, 1.2f)));
+        back.setBackground(press(shape(0x1AFFFFFF, 12, CARD_LINE, 1f)));
         tap(back, () -> showScreen(false));
         head.addView(back, new LinearLayout.LayoutParams(dp(44), dp(44)));
 
@@ -446,7 +442,7 @@ public class Fc2LauncherActivity extends Activity {
         TextView reset = tv("RESTAURAR PADRÕES", 10, MUTED, medium);
         reset.setLetterSpacing(0.14f);
         reset.setPadding(dp(12), dp(10), dp(12), dp(10));
-        reset.setBackground(press(shape(0x0AFFFFFF, 100, 0x1FFFFFFF, 1f)));
+        reset.setBackground(press(shape(0x1AFFFFFF, 10, CARD_LINE, 1f)));
         tap(reset, this::resetDefaults);
         head.addView(reset);
 
@@ -492,7 +488,7 @@ public class Fc2LauncherActivity extends Activity {
 
         LinearLayout seg = new LinearLayout(this);
         seg.setOrientation(LinearLayout.HORIZONTAL);
-        seg.setBackground(shape(0x0AFFFFFF, 100, 0x1FFFFFFF, 1f));
+        seg.setBackground(shape(0x1AFFFFFF, 10, CARD_LINE, 1f));
         seg.setPadding(dp(4), dp(4), dp(4), dp(4));
         String[] names = {"DESLIGADO", "NORMAL", "DEBUG"};
         for (int i = 0; i < names.length; i++) {
@@ -534,23 +530,37 @@ public class Fc2LauncherActivity extends Activity {
         dlp.topMargin = dp(8);
         drv.addView(driverList, dlp);
 
-        TextView panvk = tv("BAIXAR PANVK PARA MALI", 11, TEXT, medium);
-        panvk.setLetterSpacing(0.10f);
-        panvk.setGravity(Gravity.CENTER);
-        panvk.setBackground(press(gradient(0xFF3C4658, 0xFF202735, 100)));
-        tap(panvk, this::downloadPanvk);
+        panvkButton = tv("BAIXAR PANVK PARA MALI", 11, TEXT, medium);
+        panvkButton.setLetterSpacing(0.10f);
+        panvkButton.setGravity(Gravity.CENTER);
+        panvkButton.setBackground(press(gradient(0xFF45402D, 0xFF25231B, 10)));
+        tap(panvkButton, this::downloadPanvk);
         LinearLayout.LayoutParams pvlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(42));
         pvlp.topMargin = dp(10);
-        drv.addView(panvk, pvlp);
+        drv.addView(panvkButton, pvlp);
 
-        TextView imp = tv("IMPORTAR OUTRO DRIVER (.ZIP)", 11, TEXT, medium);
-        imp.setLetterSpacing(0.10f);
-        imp.setGravity(Gravity.CENTER);
-        imp.setBackground(press(shape(0x0DFFFFFF, 100, 0x33FFFFFF, 1.2f)));
-        tap(imp, this::importDriver);
+        importDriverButton = tv("IMPORTAR DRIVER VULKAN (.ZIP)", 11, TEXT, medium);
+        importDriverButton.setLetterSpacing(0.10f);
+        importDriverButton.setGravity(Gravity.CENTER);
+        importDriverButton.setBackground(press(shape(0x1AFFFFFF, 10, CARD_LINE, 1f)));
+        tap(importDriverButton, this::importDriver);
         LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(42));
         ilp.topMargin = dp(8);
-        drv.addView(imp, ilp);
+        drv.addView(importDriverButton, ilp);
+
+        driverStatus = tv("Driver selecionado: sistema do aparelho", 10, MUTED, regular);
+        LinearLayout.LayoutParams driverStatusLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        driverStatusLp.topMargin = dp(9);
+        drv.addView(driverStatus, driverStatusLp);
+        driverProgress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        driverProgress.setIndeterminate(true);
+        driverProgress.setProgressTintList(ColorStateList.valueOf(RED));
+        driverProgress.setVisibility(View.GONE);
+        LinearLayout.LayoutParams progressLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(3));
+        progressLp.topMargin = dp(8);
+        drv.addView(driverProgress, progressLp);
+        refreshDriverOperationUi();
 
         LinearLayout.LayoutParams drvp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -595,8 +605,8 @@ public class Fc2LauncherActivity extends Activity {
         for (int i = 0; i < logChips.length; i++) {
             if (logChips[i] == null) continue;
             boolean on = i == logLevel;
-            logChips[i].setBackground(on ? gradient(0xFFF5A03A, RED_DK, 100) : shape(0x00000000, 100, 0, 0f));
-            logChips[i].setTextColor(on ? 0xFFFFFFFF : MUTED);
+            logChips[i].setBackground(on ? gradient(RED, RED_DK, 8) : shape(0x00000000, 8, 0, 0f));
+            logChips[i].setTextColor(on ? 0xFF17130E : MUTED);
         }
     }
 
@@ -628,73 +638,13 @@ public class Fc2LauncherActivity extends Activity {
         }).start();
     }
 
-    /* credit chip, bottom right, opens the channel */
-    private View credits() {
-        LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.HORIZONTAL);
-        box.setGravity(Gravity.CENTER_VERTICAL);
-        box.setPadding(dp(8), dp(6), dp(14), dp(6));
-        box.setBackground(press(shape(0x14FFFFFF, 100, 0x1FFFFFFF, 1f)));
-        box.setElevation(dp(4));
-
-        int size = dp(34);
-        ImageView av = new ImageView(this);
-        Bitmap bm = avatar(size);
-        if (bm != null) av.setImageBitmap(bm);
-        else av.setBackground(shape(0xFF161A22, 100, 0x33FFFFFF, 1f));
-        box.addView(av, new LinearLayout.LayoutParams(size, size));
-
-        LinearLayout col = new LinearLayout(this);
-        col.setOrientation(LinearLayout.VERTICAL);
-        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT);
-        clp.leftMargin = dp(9);
-
-        TextView a = tv("FEITO POR", 8, DIM, medium);
-        a.setLetterSpacing(0.20f);
-        col.addView(a);
-        TextView n = tv("Hailgames", 14, TEXT, medium);
-        col.addView(n);
-        TextView y = tv("youtube.com/@hail-games1", 9, LIME, regular);
-        y.setAlpha(0.75f);
-        col.addView(y);
-
-        box.addView(col, clp);
-        tap(box, this::openChannel);
-        return box;
-    }
-
-    private void openChannel() {
-        try {
-            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(CHANNEL)));
-        } catch (ActivityNotFoundException e) {
-            Toast.makeText(this, "Nenhum app abriu o link", Toast.LENGTH_SHORT).show();
-        }
-    }
-
-    /* the channel art ships in the APK and is cut into a circle here, so the
-     * launcher never needs a network request or a storage permission */
-    private Bitmap avatar(int size) {
-        try (InputStream in = getAssets().open("hailgames.jpg")) {
-            Bitmap src = BitmapFactory.decodeStream(in);
-            if (src == null) return null;
-            Bitmap out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
-            Canvas c = new Canvas(out);
-            Paint p = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
-            c.drawBitmap(Bitmap.createScaledBitmap(src, size, size, true), 0, 0, p);
-            Paint mask = new Paint(Paint.ANTI_ALIAS_FLAG);
-            mask.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.DST_IN));
-            mask.setColor(0xFF000000);
-            c.drawCircle(size / 2f, size / 2f, size / 2f, mask);
-            mask.setXfermode(null);
-            mask.setStyle(Paint.Style.STROKE);
-            mask.setStrokeWidth(Math.max(1f, size / 28f));
-            mask.setColor(0x40FFFFFF);
-            c.drawCircle(size / 2f, size / 2f, size / 2f - mask.getStrokeWidth() / 2f, mask);
-            return out;
-        } catch (Exception e) {
-            return null;
-        }
+    private View brandFooter() {
+        TextView mark = tv("Port By _flavinxs0", 11, MUTED, medium);
+        mark.setLetterSpacing(0.07f);
+        mark.setPadding(dp(12), dp(8), dp(12), dp(8));
+        mark.setBackground(shape(0xE5191A16, 8, CARD_LINE, 1f));
+        mark.setElevation(dp(3));
+        return mark;
     }
 
     // ---- storage ------------------------------------------------------------
@@ -807,6 +757,7 @@ public class Fc2LauncherActivity extends Activity {
         }
         info.append("\nLog level: ").append(logLevel == 0 ? "off" : logLevel == 1 ? "normal" : "debug")
                 .append("\nVulkan driver selection: ").append(driverChoice())
+                .append("\nLast launch attempt: ").append(prefs.getString("last_play_started", "not recorded"))
                 .append("\nGame folder selected: ").append(game == null ? "no" : "yes")
                 .append("\n\nThe bundle may contain runtime file paths and a native crash trace. Review before sharing.\n");
         diagnosticFiles.put("device_info.txt", info.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
@@ -815,6 +766,7 @@ public class Fc2LauncherActivity extends Activity {
             addDiagnosticFile("game_log.txt", new File(port, "log.txt"));
             addDiagnosticFile("last_exit.txt", new File(port, "last_exit.txt"));
             addDiagnosticFile("native_trace.bin", new File(port, "native_trace.bin"));
+            addDiagnosticFile("launch_context.txt", new File(port, "launch_context.txt"));
         }
         if (diagnosticFiles.size() == 1) {
             Toast.makeText(this, "Ainda não há log do jogo. Reproduza a falha e tente novamente.", Toast.LENGTH_LONG).show();
@@ -1018,11 +970,52 @@ public class Fc2LauncherActivity extends Activity {
     private void refreshDrivers() {
         if (driverList == null) return;
         driverList.removeAllViews();
-        driverList.addView(driverRow("system", "Sistema (padrão do aparelho)", driverChoice().equals("system"), false));
+        driverList.addView(driverRow("system", "Sistema · driver Vulkan do aparelho", driverChoice().equals("system"), false));
         for (String n : installedDrivers()) {
             divider(driverList);
-            driverList.addView(driverRow(n, n, driverChoice().equals(n), true));
+            driverList.addView(driverRow(n, driverLabel(n), driverChoice().equals(n), true));
         }
+        refreshDriverOperationUi();
+    }
+
+    private String driverLabel(String key) {
+        if (key == null || key.equals("system")) return "Sistema · driver Vulkan do aparelho";
+        String lower = key.toLowerCase(java.util.Locale.ROOT);
+        if (lower.startsWith("panvk-") || lower.contains("panvk") || lower.contains("panfrost"))
+            return "PanVK (Mali) · " + key.substring(Math.min(6, key.length()));
+        if (lower.startsWith("turnip-") || lower.contains("turnip") || lower.contains("freedreno"))
+            return "Turnip (Adreno) · " + key.replaceFirst("(?i)^turnip-", "");
+        return key;
+    }
+
+    private void refreshDriverOperationUi() {
+        if (driverStatus == null) return;
+        if (!driverBusy) driverStatus.setText(driverOperationText != null ? driverOperationText
+                : "Ativo na próxima execução: " + driverLabel(driverChoice()));
+        if (driverProgress != null) driverProgress.setVisibility(driverBusy ? View.VISIBLE : View.GONE);
+        if (panvkButton != null) panvkButton.setEnabled(!driverBusy);
+        if (importDriverButton != null) importDriverButton.setEnabled(!driverBusy);
+    }
+
+    private void beginDriverOperation(String message) {
+        driverBusy = true;
+        driverOperationText = message;
+        refreshDriverOperationUi();
+    }
+
+    private void updateDriverOperation(String message) {
+        runOnUiThread(() -> {
+            driverOperationText = message;
+            if (driverStatus != null) driverStatus.setText(message);
+        });
+    }
+
+    private void finishDriverOperation(String message) {
+        runOnUiThread(() -> {
+            driverBusy = false;
+            driverOperationText = message;
+            refreshDriverOperationUi();
+        });
     }
 
     private View driverRow(String key, String label, boolean selected, boolean removable) {
@@ -1032,14 +1025,10 @@ public class Fc2LauncherActivity extends Activity {
         row.setPadding(0, dp(10), 0, dp(10));
 
         View dot = new View(this);
-        dot.setBackground(selected ? dot(0xFFF5A03A, 0xFFF5A03A) : dot(0x00000000, 0xFF3E4452));
+        dot.setBackground(selected ? dot(RED, RED) : dot(0x00000000, 0xFF655E4C));
         row.addView(dot, new LinearLayout.LayoutParams(dp(14), dp(14)));
 
-        String lowerKey = key.toLowerCase(java.util.Locale.ROOT);
-        String shownLabel = lowerKey.contains("panvk") || lowerKey.contains("panfrost")
-                ? "PanVK (Mali) · " + label
-                : lowerKey.contains("turnip") ? "Turnip (Adreno) · " + label : label;
-        TextView t = tv(shownLabel, 14, selected ? TEXT : 0xFFC6CBD6, medium);
+        TextView t = tv(label, 14, selected ? TEXT : MUTED, medium);
         LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         tlp.leftMargin = dp(12);
         row.addView(t, tlp);
@@ -1052,6 +1041,7 @@ public class Fc2LauncherActivity extends Activity {
             row.addView(del);
         }
         tap(row, () -> {
+            driverOperationText = null;
             prefs.edit().putString("driver", key).apply();
             refreshDrivers();
         });
@@ -1099,9 +1089,9 @@ public class Fc2LauncherActivity extends Activity {
         return n.length() > 40 ? n.substring(0, 40) : n;
     }
 
-    /* The pack is a zip with libvulkan.so somewhere inside (usually at the top,
-     * sometimes in a folder). Extract out of the UI thread and only then look
-     * for the library, so a broken or huge archive cannot lock the launcher. */
+    /* Accept Android Vulkan packages by their manifest and library name, not
+     * by the ZIP filename. PanVK uses libvulkan_panfrost.so; Turnip builds may
+     * use libvulkan_freedreno.so or libvulkan_turnip.so. */
     private interface DriverZipSource { InputStream open() throws IOException; }
 
     private void unpackDriver(final Uri uri) {
@@ -1117,20 +1107,31 @@ public class Fc2LauncherActivity extends Activity {
      * driver ZIPs. The native side receives the directory containing
      * libvulkan.so; the package's companion files stay beside it. */
     private void unpackDriver(final String label, final DriverZipSource source) {
+        if (!driverBusy) beginDriverOperation("Analisando pacote Vulkan…");
+        else updateDriverOperation("Validando pacote e arquitetura ARM64…");
         new Thread(() -> {
-            File tmp = new File(getCacheDir(), "driver-import");
+            final File tmp = new File(getCacheDir(), "driver-import");
             deleteRecursive(tmp);
             tmp.mkdirs();
             String err = null;
-            int files = 0;
+            String installName = null;
+            String successMessage = null;
+            String verifiedLibraryPath = null;
             try (InputStream raw = source.open()) {
                 if (raw == null) throw new IOException("não foi possível abrir o arquivo");
                 try (java.util.zip.ZipInputStream z = new java.util.zip.ZipInputStream(raw)) {
                     byte[] buf = new byte[1 << 16];
                     java.util.zip.ZipEntry e;
+                    int entries = 0;
+                    long total = 0;
+                    final long totalLimit = 256L * 1024L * 1024L;
+                    final long entryLimit = 160L * 1024L * 1024L;
                     while ((e = z.getNextEntry()) != null) {
-                        String n = e.getName().replace((char) 92, '/');
-                        if (n.startsWith("/") || n.contains("../") || n.equals("..")) continue;
+                        if (++entries > 2048) throw new IOException("ZIP contém itens demais (limite: 2048)");
+                        String n = e.getName().replace('\\', '/');
+                        if (n.startsWith("/") || n.matches("^[A-Za-z]:.*") || n.equals("..")
+                                || n.startsWith("../") || n.contains("/../"))
+                            throw new IOException("caminho inseguro no ZIP: " + n);
                         File out = new File(tmp, n);
                         String root = tmp.getCanonicalPath() + File.separator;
                         if (!out.getCanonicalPath().startsWith(root)) continue;
@@ -1139,45 +1140,77 @@ public class Fc2LauncherActivity extends Activity {
                         if (parent != null) parent.mkdirs();
                         try (FileOutputStream fo = new FileOutputStream(out)) {
                             int r;
-                            while ((r = z.read(buf)) > 0) fo.write(buf, 0, r);
+                            long item = 0;
+                            while ((r = z.read(buf)) != -1) {
+                                item += r;
+                                total += r;
+                                if (item > entryLimit || total > totalLimit)
+                                    throw new IOException("conteúdo descompactado excede o limite de segurança");
+                                fo.write(buf, 0, r);
+                            }
                         }
-                        files++;
                     }
                 }
-            } catch (Exception ex) {
-                err = ex.toString();
-            }
 
-            File lib = err == null ? findVulkanLib(tmp, 4) : null;
-            if (err == null && lib == null) err = "o ZIP não contém libvulkan.so";
+                File metaFile = findNamedFile(tmp, "meta.json", 5);
+                JSONObject meta = metaFile == null ? new JSONObject() : readJsonFile(metaFile, 1024 * 1024);
+                String declaredLibrary = meta.optString("libraryName", "").trim();
+                int minApi = meta.optInt("minApi", 0);
+                if (minApi > Build.VERSION.SDK_INT)
+                    throw new IOException("este pacote requer Android API " + minApi + "; o aparelho tem API " + Build.VERSION.SDK_INT);
+                File lib = findDriverLibrary(tmp, declaredLibrary, 5);
+                if (lib == null) {
+                    throw new IOException(declaredLibrary.isEmpty()
+                            ? "ZIP sem libvulkan.so, libvulkan_panfrost.so ou biblioteca Vulkan ARM64 reconhecida"
+                            : "o meta.json declara " + declaredLibrary + ", mas essa biblioteca não está no ZIP");
+                }
+                if (!isArm64Elf(lib)) throw new IOException("a biblioteca não é ELF64 AArch64 (arm64-v8a)");
+                verifyInternalChecksum(lib, findNamedFile(tmp, "SHA256SUMS.txt", 5));
+                verifiedLibraryPath = lib.getAbsolutePath();
+                String facts = (declaredLibrary + " " + meta.optString("name", "") + " "
+                        + meta.optString("description", "") + " " + label).toLowerCase(java.util.Locale.ROOT);
+                String kind = facts.contains("panvk") || facts.contains("panfrost") ? "PanVK"
+                        : facts.contains("turnip") || facts.contains("freedreno") ? "Turnip" : "Vulkan";
+                String packageName = meta.optString("name", "").trim();
+                if (packageName.isEmpty()) packageName = label;
+                installName = slug(kind + "-" + packageName);
+                successMessage = kind + " verificado (" + lib.getName() + ") e instalado. Será usado no próximo JOGAR.";
+            } catch (Exception ex) {
+                err = ex.getMessage() == null ? ex.toString() : ex.getMessage();
+            }
             final String ferr = err;
-            final File flib = lib;
-            final int nfiles = files;
+            final String fname = installName;
+            final String success = successMessage;
+            final String libraryPath = verifiedLibraryPath;
             runOnUiThread(() -> {
                 if (ferr != null) {
                     deleteRecursive(tmp);
+                    finishDriverOperation("Falha na validação: " + ferr);
                     Toast.makeText(this, "Importação falhou: " + ferr, Toast.LENGTH_LONG).show();
                     return;
                 }
-                File srcDir = flib.getParentFile();
-                String name = slug(label);
-                File dst = new File(driversDir(), name);
-                for (int i = 2; dst.exists(); i++) dst = new File(driversDir(), name + "-" + i);
-                if (!srcDir.renameTo(dst) && !copyTree(srcDir, dst)) {
+                File dst = new File(driversDir(), fname);
+                for (int i = 2; dst.exists(); i++) dst = new File(driversDir(), fname + "-" + i);
+                File candidate = libraryPath == null ? null : new File(libraryPath);
+                if (!copyTree(tmp, dst) || candidate == null || !copyFile(candidate, new File(dst, "libvulkan.so"))) {
+                    deleteRecursive(dst);
                     deleteRecursive(tmp);
+                    finishDriverOperation("Não foi possível copiar o driver validado para o armazenamento privado.");
                     Toast.makeText(this, "Não foi possível gravar o driver", Toast.LENGTH_LONG).show();
                     return;
                 }
                 deleteRecursive(tmp);
                 prefs.edit().putString("driver", dst.getName()).apply();
                 refreshDrivers();
-                Toast.makeText(this, "Driver " + dst.getName() + " instalado e selecionado. Vale no próximo JOGAR.", Toast.LENGTH_LONG).show();
+                finishDriverOperation(success);
+                Toast.makeText(this, success, Toast.LENGTH_LONG).show();
             });
         }).start();
     }
 
     private void downloadPanvk() {
-        Toast.makeText(this, "Consultando a versão mais recente do PanVK…", Toast.LENGTH_SHORT).show();
+        if (driverBusy) return;
+        beginDriverOperation("Consultando a release PanVK…");
         new Thread(() -> {
             File zip = new File(getCacheDir(), "panvk-adrenotools.zip");
             try {
@@ -1188,9 +1221,12 @@ public class Fc2LauncherActivity extends Activity {
                 api.setRequestProperty("Accept", "application/vnd.github+json");
                 api.setRequestProperty("User-Agent", "FarCry2-Android-Launcher");
                 JSONObject release;
-                try (InputStream in = api.getInputStream()) {
+                try {
+                    requireHttpSuccess(api, "consulta à API do GitHub");
+                    try (InputStream in = api.getInputStream()) {
                     release = new JSONObject(new String(readAll(in, 2 * 1024 * 1024),
                             java.nio.charset.StandardCharsets.UTF_8));
+                    }
                 } finally { api.disconnect(); }
 
                 JSONArray assets = release.getJSONArray("assets");
@@ -1208,20 +1244,33 @@ public class Fc2LauncherActivity extends Activity {
                 if (downloadUrl == null) throw new IOException("pacote PanVK adrenotools não encontrado");
                 if (!expected.startsWith("sha256:")) throw new IOException("GitHub não informou SHA-256 do pacote");
 
+                updateDriverOperation("Baixando " + assetName + "…");
                 HttpURLConnection dl = (HttpURLConnection) new URL(downloadUrl).openConnection();
                 dl.setConnectTimeout(20000);
                 dl.setReadTimeout(60000);
                 dl.setRequestProperty("User-Agent", "FarCry2-Android-Launcher");
                 MessageDigest digest = MessageDigest.getInstance("SHA-256");
                 long total = 0;
-                try (InputStream in = dl.getInputStream(); FileOutputStream out = new FileOutputStream(zip)) {
+                try {
+                    requireHttpSuccess(dl, "download do pacote");
+                    int expectedLength = dl.getContentLength();
+                    try (InputStream in = dl.getInputStream(); FileOutputStream out = new FileOutputStream(zip)) {
                     byte[] buf = new byte[1 << 16];
                     int n;
+                    long lastUpdate = 0;
                     while ((n = in.read(buf)) != -1) {
                         total += n;
                         if (total > 100L * 1024L * 1024L) throw new IOException("pacote excede o limite de 100 MB");
                         digest.update(buf, 0, n);
                         out.write(buf, 0, n);
+                        long now = android.os.SystemClock.elapsedRealtime();
+                        if (now - lastUpdate > 400) {
+                            String amount = expectedLength > 0
+                                    ? Math.min(100, total * 100 / expectedLength) + "%" : (total / (1024 * 1024)) + " MB";
+                            updateDriverOperation("Baixando PanVK · " + amount);
+                            lastUpdate = now;
+                        }
+                    }
                     }
                 } finally { dl.disconnect(); }
                 StringBuilder actual = new StringBuilder();
@@ -1231,15 +1280,30 @@ public class Fc2LauncherActivity extends Activity {
                 }
                 final String label = assetName;
                 runOnUiThread(() -> {
-                    Toast.makeText(this, "PanVK verificado. Instalando…", Toast.LENGTH_SHORT).show();
+                    driverOperationText = "Download verificado por SHA-256; validando a biblioteca…";
+                    if (driverStatus != null) driverStatus.setText(driverOperationText);
                     unpackDriver(zip, label);
                 });
             } catch (Exception e) {
                 zip.delete();
+                String message = e.getMessage() == null ? e.toString() : e.getMessage();
+                finishDriverOperation("Download PanVK falhou: " + message);
                 runOnUiThread(() -> Toast.makeText(this, "Não foi possível baixar o PanVK: "
-                        + e.getMessage(), Toast.LENGTH_LONG).show());
+                        + message, Toast.LENGTH_LONG).show());
             }
         }).start();
+    }
+
+    private static void requireHttpSuccess(HttpURLConnection c, String operation) throws IOException {
+        int code = c.getResponseCode();
+        if (code < 200 || code >= 300) {
+            InputStream error = c.getErrorStream();
+            String detail = "";
+            if (error != null) try (InputStream in = error) {
+                detail = new String(readAll(in, 2048), java.nio.charset.StandardCharsets.UTF_8).trim();
+            }
+            throw new IOException(operation + " retornou HTTP " + code + (detail.isEmpty() ? "" : ": " + detail));
+        }
     }
 
     private static byte[] readAll(InputStream in, int limit) throws IOException {
@@ -1253,16 +1317,98 @@ public class Fc2LauncherActivity extends Activity {
         return out.toByteArray();
     }
 
-    private static File findVulkanLib(File dir, int depth) {
+    private static File findNamedFile(File dir, String name, int depth) {
+        if (name == null || name.isEmpty() || depth < 0) return null;
         File[] fs = dir.listFiles();
-        if (fs == null || depth < 0) return null;
-        for (File f : fs) if (f.isFile() && f.getName().equals("libvulkan.so")) return f;
+        if (fs == null) return null;
+        for (File f : fs) if (f.isFile() && f.getName().equalsIgnoreCase(name)) return f;
         for (File f : fs) {
             if (!f.isDirectory()) continue;
-            File r = findVulkanLib(f, depth - 1);
+            File r = findNamedFile(f, name, depth - 1);
             if (r != null) return r;
         }
         return null;
+    }
+
+    private static File findDriverLibrary(File dir, String declared, int depth) {
+        if (depth < 0) return null;
+        if (declared != null && !declared.trim().isEmpty()) {
+            File exact = findNamedFile(dir, new File(declared.trim()).getName(), depth);
+            if (exact != null) return exact;
+            return null;
+        }
+        File[] fs = dir.listFiles();
+        if (fs == null) return null;
+        for (File f : fs) if (f.isFile()) {
+            String n = f.getName().toLowerCase(java.util.Locale.ROOT);
+            if ((n.equals("libvulkan.so") || (n.startsWith("libvulkan_") && n.endsWith(".so"))) && isArm64Elf(f)) return f;
+        }
+        for (File f : fs) if (f.isDirectory()) {
+            File r = findDriverLibrary(f, "", depth - 1);
+            if (r != null) return r;
+        }
+        return null;
+    }
+
+    private static JSONObject readJsonFile(File f, int limit) throws IOException {
+        try (InputStream in = new FileInputStream(f)) {
+            return new JSONObject(new String(readAll(in, limit), java.nio.charset.StandardCharsets.UTF_8));
+        } catch (org.json.JSONException e) {
+            throw new IOException("meta.json inválido: " + e.getMessage());
+        }
+    }
+
+    private static boolean isArm64Elf(File f) {
+        byte[] h = new byte[20];
+        try (InputStream in = new FileInputStream(f)) {
+            int n = in.read(h);
+            return n == h.length && h[0] == 0x7f && h[1] == 'E' && h[2] == 'L' && h[3] == 'F'
+                    && h[4] == 2 && h[5] == 1 && (h[18] & 0xff) == 0xb7 && h[19] == 0;
+        } catch (IOException e) {
+            return false;
+        }
+    }
+
+    private static void verifyInternalChecksum(File lib, File sums) throws IOException {
+        if (sums == null) return;
+        String body;
+        try (InputStream in = new FileInputStream(sums)) {
+            body = new String(readAll(in, 1024 * 1024), java.nio.charset.StandardCharsets.UTF_8);
+        }
+        String expected = null;
+        for (String line : body.split("\\r?\\n")) {
+            String[] fields = line.trim().split("\\s+");
+            if (fields.length >= 2 && new File(fields[1].replaceFirst("^\\*", "")).getName().equals(lib.getName())
+                    && fields[0].matches("(?i)[0-9a-f]{64}")) { expected = fields[0]; break; }
+        }
+        if (expected == null) return;
+        String actual = sha256(lib);
+        if (!expected.equalsIgnoreCase(actual)) throw new IOException("SHA-256 interno da biblioteca não confere");
+    }
+
+    private static String sha256(File f) throws IOException {
+        try (InputStream in = new FileInputStream(f)) {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            byte[] b = new byte[1 << 16];
+            int n;
+            while ((n = in.read(b)) > 0) md.update(b, 0, n);
+            StringBuilder result = new StringBuilder();
+            for (byte x : md.digest()) result.append(String.format(java.util.Locale.ROOT, "%02x", x & 0xff));
+            return result.toString();
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IOException("SHA-256 indisponível", e);
+        }
+    }
+
+    private static boolean copyFile(File src, File dst) {
+        try (InputStream in = new FileInputStream(src); OutputStream out = new FileOutputStream(dst)) {
+            byte[] b = new byte[1 << 16];
+            int n;
+            while ((n = in.read(b)) > 0) out.write(b, 0, n);
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     private static boolean copyTree(File src, File dst) {
@@ -1336,9 +1482,29 @@ public class Fc2LauncherActivity extends Activity {
             folderStatus.setTextColor(AMBER);
             return;
         }
+        String selectedDriver = driverChoice();
+        String selectedDriverPath = driverPath();
+        String attemptTime = new java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssXXX", java.util.Locale.US)
+                .format(new java.util.Date());
+        String launchContext = "Far Cry 2 Android launch attempt\n"
+                + "Started: " + attemptTime + "\n"
+                + "Driver choice: " + selectedDriver + "\n"
+                + "Driver path: " + (selectedDriverPath.isEmpty() ? "system Vulkan" : selectedDriverPath) + "\n"
+                + "Log level: " + logLevel + "\n"
+                + "Touch controls: " + on("touch") + "\n"
+                + "Context HUD: " + on("hudctx") + "\n"
+                + "VSync: " + on("vsync") + "\n"
+                + "Skip opening: " + on("skipOpening") + "\n"
+                + "Skip saved cutscenes: " + skip + "\n";
+        try (Writer w = new OutputStreamWriter(new FileOutputStream(new File(new File(folder, "port"), "launch_context.txt")))) {
+            w.write(launchContext);
+            prefs.edit().putString("last_play_started", attemptTime).apply();
+        } catch (Exception ex) {
+            Toast.makeText(this, "Aviso: não foi possível gravar o contexto da inicialização", Toast.LENGTH_SHORT).show();
+        }
         Intent i = new Intent(this, Fc2Activity.class);
         i.putExtra("game", folder);
-        i.putExtra("driver", driverPath());
+        i.putExtra("driver", selectedDriverPath);
         startActivity(i);
         finish();
     }
