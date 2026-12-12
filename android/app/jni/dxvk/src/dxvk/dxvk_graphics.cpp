@@ -386,14 +386,16 @@ namespace dxvk {
     info.pNext                    = nullptr;
     info.flags                    = 0;
 #if defined(__ANDROID__)
-    // Some Android Mali drivers crash in their shader compiler while creating
-    // optimized graphics pipelines. This is a narrow diagnostic workaround:
-    // preserve Vulkan semantics, but ask the driver to skip pipeline optimization.
-    if (m_pipeMgr->m_device->adapter()->deviceProperties().vendorID == 0x13b5) {
+    // Some Android Mali and PowerVR drivers crash in their shader compilers
+    // while creating graphics pipelines. Preserve Vulkan semantics, but ask
+    // these drivers to skip pipeline optimization as a diagnostic workaround.
+    const uint32_t vendorId = m_pipeMgr->m_device->adapter()->deviceProperties().vendorID;
+    if (vendorId == 0x13b5 || vendorId == 0x1010) {
       info.flags |= VK_PIPELINE_CREATE_DISABLE_OPTIMIZATION_BIT;
       static std::atomic<bool> logged = { false };
       if (!logged.exchange(true))
-        Logger::warn("Mali: disabling graphics pipeline optimization as a compiler-crash workaround");
+        Logger::warn(str::format(vendorId == 0x13b5 ? "Mali" : "PowerVR",
+          ": disabling graphics pipeline optimization as a diagnostic workaround"));
     }
 #endif
     info.stageCount               = stages.size();
